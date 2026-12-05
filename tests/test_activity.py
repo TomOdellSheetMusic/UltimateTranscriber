@@ -1,4 +1,4 @@
-﻿import sys,time,unittest
+import sys,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtCore import Qt
@@ -28,6 +28,9 @@ class ActivityTests(unittest.TestCase):
         self.assertNotIn('ncls',flattened)
         self.assertIn('--no-deps',flattened)
         self.assertIn('imageio-ffmpeg',flattened)
+        with patch.object(backends, 'transkun_torch_backend', return_value='cu128'):
+            gpu_commands=backends.setup_commands('transkun')
+        self.assertTrue(any('cu128' in command for command in gpu_commands))
         command=backends.command_for('Transkun','input.mp3','output.mid','auto')
         self.assertTrue(command[1].endswith('transkun_worker.py'))
         self.assertEqual(command[-1],'auto')

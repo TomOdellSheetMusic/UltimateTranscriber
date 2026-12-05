@@ -90,6 +90,18 @@ def python_for(name):
 def executable(name, command):
     return python_for(name).parent / (command + (".exe" if os.name == "nt" else ""))
 
+def transkun_torch_backend():
+    """Use a CUDA index that supplies the pinned torch/torchaudio pair."""
+    if sys.platform == 'darwin':
+        return 'auto'
+    try:
+        import ctypes
+        driver = ctypes.WinDLL('nvcuda.dll') if os.name == 'nt' else ctypes.CDLL('libcuda.so.1')
+        return 'cu128' if driver.cuInit(0) == 0 else 'cpu'
+    except (OSError, AttributeError):
+        return 'cpu'
+
+
 def setup_commands(name):
     # uv can acquire a supported interpreter even when the desktop uses a newer Python.
     python = str(python_for(name))
@@ -100,7 +112,7 @@ def setup_commands(name):
         # ncls is needed by upstream training/evaluation, not by inference.
         inference_deps = ["torch==2.11.0", "torchaudio==2.11.0", "scipy", "pretty-midi",
                           "mir-eval", "pydub", "soxr", "moduleconf", "setuptools<81", "imageio-ffmpeg"]
-        commands.append(uv_command() + ["pip", "install", "--python", python, "--torch-backend", "auto", *inference_deps])
+        commands.append(uv_command() + ["pip", "install", "--python", python, "--torch-backend", transkun_torch_backend(), *inference_deps])
         commands.append(uv_command() + ["pip", "install", "--python", python, "--no-deps", "transkun==2.0.1"])
     else:
         packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else []) + (["transformers==4.57.6"] if name == "mt3" else [])
