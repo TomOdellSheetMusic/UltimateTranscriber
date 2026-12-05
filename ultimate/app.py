@@ -12,9 +12,9 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
-    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QTabWidget,
 )
-from . import backends, score
+from . import backends, score, model_catalog
 
 MODELS = {
     "Basic Pitch": ("basic-pitch", "A lightweight starting point for individual instruments."),
@@ -116,9 +116,10 @@ class App(QMainWindow):
         self.events = Events(); self.events.log.connect(self.append_log); self.events.done.connect(self.task_done)
         self.events.failed.connect(self.task_failed); self.events.catalog.connect(self.show_catalog); self.events.progress.connect(self.update_progress)
         self.events.gpu_report.connect(lambda report: QMessageBox.information(self, 'pymss device check', report))
-        self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.catalog = []; self.catalog_requested = False; self.stem_checks = []; self.notes = []
+        self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
         self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}
         self.settings_path = backends.ROOT / 'data' / 'settings.json'
+        self.catalog_cache_path = backends.ROOT / 'data' / 'pymss-catalog.json'
         try:
             settings = json.loads(self.settings_path.read_text(encoding='utf-8'))
             self.output_path = settings.get('output_path') or self.output_path
@@ -145,6 +146,8 @@ class App(QMainWindow):
         top.addWidget(self.source_label,1); top.addWidget(button('Choose audio', self.choose_audio)); top.addWidget(button('Open output', self.open_output)); top.addWidget(button('Settings', self.show_settings)); right_layout.addLayout(top)
         self.pages = QStackedWidget(); right_layout.addWidget(self.pages,1)
         self.build_overview(); self.build_separation(); self.build_transcription(); self.build_score()
+        cached = model_catalog.load_cache(self.catalog_cache_path)
+        if cached: self.show_catalog(cached, persist=False); self.catalog_requested = True
         activity = QHBoxLayout(); self.status = label('Ready', 'muted'); activity.addWidget(self.status,1)
         self.cancel_button = button('Cancel task', self.cancel_task); self.cancel_button.setEnabled(False); activity.addWidget(self.cancel_button)
         self.activity_button = button('Show activity', self.toggle_activity); activity.addWidget(self.activity_button); right_layout.addLayout(activity)
@@ -182,17 +185,22 @@ class App(QMainWindow):
     def build_separation(self):
         layout = self.page('STEP 02 / OPTIONAL', 'Separate your audio', 'Choose a model and the parts you want to keep. Model weights download automatically on first use.')
         frame, box = card(); row=QHBoxLayout(); row.addWidget(label('Find a separation model', 'section')); row.addStretch()
-        row.addWidget(button('Install engine', lambda: self.install('pymss'))); row.addWidget(button('Load models', self.load_catalog)); box.addLayout(row)
+        row.addWidget(button('Install engine', lambda: self.install('pymss'))); row.addWidget(button('Refresh model lists', self.load_catalog)); box.addLayout(row)
         gpu_row=QHBoxLayout(); gpu_row.addWidget(label('NVIDIA GPU: install CUDA support once, then use Auto or CUDA in Settings.', 'muted', True),1)
         gpu_row.addWidget(button('Check GPU', self.check_pymss_gpu)); gpu_row.addWidget(button('Set up NVIDIA GPU', self.setup_pymss_gpu)); box.addLayout(gpu_row)
         self.search = QLineEdit(); self.search.setPlaceholderText('Search by name, instrument or architecture…'); self.search.textChanged.connect(self.filter_catalog); box.addWidget(self.search)
-        self.catalog_table = QTableWidget(0,3); self.catalog_table.setHorizontalHeaderLabels(['Model','Available parts','Architecture'])
-        self.catalog_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.catalog_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self.catalog_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); self.catalog_table.verticalHeader().hide(); self.catalog_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
-        self.catalog_table.itemSelectionChanged.connect(self.select_catalog_model); box.addWidget(self.catalog_table,1); layout.addWidget(frame,1)
+        self.catalog_tabs=QTabWidget(); self.catalog_tables=[]
+        for name in ('Downloaded', 'Available'):
+            table=QTableWidget(0,3); table.setHorizontalHeaderLabels(['Model','Available parts','Architecture'])
+            table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); table.verticalHeader().hide(); table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+            table.itemSelectionChanged.connect(self.select_catalog_model)
+            self.catalog_tables.append(table); self.catalog_tabs.addTab(table,name)
+        self.catalog_tabs.currentChanged.connect(self.select_catalog_model)
+        box.addWidget(self.catalog_tabs,1); layout.addWidget(frame,1)
         self.stems_frame, self.stems_box=card(); self.selected_model = label('Select a model above', 'section'); self.stems_box.addWidget(self.selected_model)
         self.stems_row = QHBoxLayout(); self.stems_box.addLayout(self.stems_row)
-        actions=QHBoxLayout(); actions.addWidget(button('Download model',self.download_model)); actions.addStretch(); actions.addWidget(button('Separate audio',self.run_separation,True)); self.stems_box.addLayout(actions)
+        actions=QHBoxLayout(); self.download_button=button('Download model',self.download_model); self.download_button.setEnabled(False); actions.addWidget(self.download_button); actions.addStretch(); self.separate_button=button('Separate audio',self.run_separation,True); self.separate_button.setEnabled(False); actions.addWidget(self.separate_button); self.stems_box.addLayout(actions)
         layout.addWidget(self.stems_frame)
 
     def build_transcription(self):
@@ -295,6 +303,9 @@ class App(QMainWindow):
     def task_done(self, message):
         self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.status.setText(message); self.refresh_model_status()
         if message.startswith('Cancelled:') and not self.catalog: self.catalog_requested=False
+        if message.startswith('Finished: Downloading '):
+            name=message.removeprefix('Finished: Downloading '); self.filter_catalog(); self.select_downloaded_model(name)
+        if message == 'Finished: Installing pymss': self.load_catalog()
     def task_failed(self, message):
         self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.catalog_requested = bool(self.catalog); self.status.setText('Something needs attention'); self.append_log('\nERROR: '+message+'\n')
         self.logview.show(); self.activity_button.setText('Hide activity'); QMessageBox.warning(self,'Unable to finish',message)
@@ -345,34 +356,74 @@ class App(QMainWindow):
         out=Path(self.output_path); out.mkdir(parents=True,exist_ok=True); return Path(self.audio_path),out
     def load_catalog(self):
         if self.busy: return
+        if not backends.python_for('pymss').is_file():
+            QMessageBox.information(self, 'Install pymss', 'Install the separation engine first.'); return
         self.catalog_requested = True
         def work():
-            cmd=[str(backends.executable('pymss','pymss')),'list','--json']
-            output=self.job.run(cmd,self.log,capture=True)
+            script = ("import json; from pymss.model_registry import list_models, model_root; "
+                      "print(json.dumps({'model_root': str(model_root()), "
+                      "'models': [e.__dict__ for e in list_models(supported=True, include_user=True)]}, ensure_ascii=False))")
+            output=self.job.run([str(backends.python_for('pymss')), '-c', script],self.log,capture=True)
             self.events.catalog.emit(json.loads(output))
-        self.task(work,'Loading separation models')
-    def show_catalog(self, entries): self.catalog=entries; self.filter_catalog()
+        self.task(work,'Refreshing local pymss model lists')
+    def show_catalog(self, data, persist=True):
+        if not isinstance(data, dict) or not isinstance(data.get('models'), list):
+            raise ValueError('Invalid pymss catalog data')
+        self.catalog=data['models']; self.catalog_root=data.get('model_root','')
+        if persist:
+            try: model_catalog.save_cache(self.catalog_cache_path, data)
+            except OSError as exc: self.log('Could not save model catalog cache: '+str(exc)+'\n')
+        self.filter_catalog()
+        if self.catalog_tables[0].rowCount() == 0 and self.catalog_tables[1].rowCount(): self.catalog_tabs.setCurrentIndex(1)
+    def current_model_root(self):
+        return os.environ.get('PYMSS_MODEL_DIR') or self.catalog_root
     def filter_catalog(self):
-        query=self.search.text().lower(); entries=[e for e in self.catalog if query in json.dumps(e).lower()]
-        self.catalog_table.setRowCount(len(entries))
-        for row,entry in enumerate(entries):
-            for col,value in enumerate((entry.get('name',''),entry.get('target_stem') or 'See model details',entry.get('model_type') or entry.get('architecture',''))):
-                self.catalog_table.setItem(row,col,QTableWidgetItem(str(value)))
-    def select_catalog_model(self):
-        row=self.catalog_table.currentRow()
-        if row < 0 or not self.catalog_table.item(row,0): return
-        name=self.catalog_table.item(row,0).text(); self.selected_model.setText(name)
+        query=self.search.text().lower(); rows=[[],[]]; root=self.current_model_root()
+        for entry in self.catalog:
+            if not isinstance(entry,dict) or not entry.get('name'): continue
+            if query not in json.dumps(entry,ensure_ascii=False).lower(): continue
+            downloaded=bool(root) and model_catalog.is_downloaded(entry,root)
+            rows[0 if downloaded else 1].append(entry)
+        self._updating_catalog=True
+        try:
+            for index,entries in enumerate(rows):
+                table=self.catalog_tables[index]; table.setRowCount(len(entries))
+                for row,entry in enumerate(entries):
+                    for col,value in enumerate((entry.get('name',''),entry.get('target_stem') or 'See model details',entry.get('model_type') or entry.get('architecture',''))):
+                        table.setItem(row,col,QTableWidgetItem(str(value)))
+                table.clearSelection()
+                self.catalog_tabs.setTabText(index, f"{'Downloaded' if index == 0 else 'Available'} ({len(entries)})")
+        finally:
+            self._updating_catalog=False
+        self.select_catalog_model()
+    def select_catalog_model(self, *_):
+        if self._updating_catalog: return
+        name=self.selected_model_name()
+        self.selected_model.setText(name or 'Select a model above')
+        self.download_button.setEnabled(bool(name) and self.catalog_tabs.currentIndex() == 1)
+        self.separate_button.setEnabled(bool(name))
         while self.stems_row.count():
             item=self.stems_row.takeAt(0)
             if item.widget(): item.widget().deleteLater()
-        self.stem_checks=[]; entry=next((x for x in self.catalog if x.get('name')==name),{})
+        self.stem_checks=[]
+        if not name: return
+        entry=next((x for x in self.catalog if x.get('name')==name),{})
         for stem in (entry.get('target_stem') or '').split('/'):
             if stem.strip():
                 check=QCheckBox(stem.strip()); check.setChecked(True); self.stem_checks.append(check); self.stems_row.addWidget(check)
         if not self.stem_checks: self.stems_row.addWidget(label('Stem names are unavailable; all outputs will be saved.','muted'))
         self.stems_row.addStretch()
     def selected_model_name(self):
-        row=self.catalog_table.currentRow(); return self.catalog_table.item(row,0).text() if row>=0 and self.catalog_table.item(row,0) else ''
+        table=self.catalog_tabs.currentWidget()
+        if not table or not table.selectedItems(): return ''
+        row=table.currentRow()
+        return table.item(row,0).text() if row>=0 and table.item(row,0) else ''
+    def select_downloaded_model(self, name):
+        self.catalog_tabs.setCurrentIndex(0)
+        table=self.catalog_tables[0]
+        for row in range(table.rowCount()):
+            if table.item(row,0) and table.item(row,0).text()==name:
+                table.selectRow(row); return
     def download_model(self):
         name=self.selected_model_name()
         if not name: QMessageBox.information(self,'Choose a model','Select a separation model first.'); return

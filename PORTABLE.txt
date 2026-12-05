@@ -22,3 +22,7 @@ For an NVIDIA GPU, open Separate audio, select Set up NVIDIA GPU, wait for the
 CUDA PyTorch download, and check the reported GPU. Set Device to Auto or CUDA in
 Settings. The activity panel and task status report progress; use Cancel task to
 stop a running job. CUDA requires a compatible, up-to-date NVIDIA driver.
+
+pymss models appear in Downloaded and Available lists. The catalog is cached in
+data; downloaded models work without an internet connection. Refresh model lists
+reads the catalog installed with pymss and checks local model files.

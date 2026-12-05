@@ -40,3 +40,7 @@ Choose **Settings ? Appearance ? Dark** to use dark mode. The choice and the las
 The default frozen build is portable and stores data next to the executable. A future Windows installer can place `installed.flag` beside `UltimateTranscriber.exe`; the app then stores runtimes, caches, models, settings and outputs under `%LOCALAPPDATA%/UltimateTranscriber`. The installer must preserve that per-user directory during upgrades and uninstall, and keep `_internal` with the executable. Do not write runtime data to the installation directory. The portable and installed modes use the same executable; an installer and release CI have not yet been implemented.
 
 For NVIDIA users, the separation page offers **Set up NVIDIA GPU** and **Check GPU**. The setup downloads a CUDA-enabled PyTorch build into the pymss runtime; a compatible NVIDIA driver and sufficient disk space are required. Choose Auto or CUDA in Settings. Auto reports the device actually used and can still select CPU if the driver or runtime is unavailable.
+
+## Separation models offline
+
+The separation browser has Downloaded and Available lists. It caches the pymss catalog under `data/pymss-catalog.json` and checks for all required local model files on each visit. The first list refresh reads the catalog bundled with your installed pymss engine; it does not require the internet. Use Refresh model lists after updating pymss or changing registered models. Downloaded models run without a model download or network connection; missing model files require a download.
