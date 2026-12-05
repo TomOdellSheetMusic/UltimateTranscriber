@@ -17,3 +17,8 @@ The token may be stored in that portable data folder; treat it as private.
 Appearance and last-used folders are remembered in data/settings.json.
 Music-to-MIDI YourMT3+ and MIROS require its separately installed Windows GPU
 release; choose MusicToMidiCLI.exe in Settings. See the project README for details.
+
+For an NVIDIA GPU, open Separate audio, select Set up NVIDIA GPU, wait for the
+CUDA PyTorch download, and check the reported GPU. Set Device to Auto or CUDA in
+Settings. The activity panel and task status report progress; use Cancel task to
+stop a running job. CUDA requires a compatible, up-to-date NVIDIA driver.

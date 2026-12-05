@@ -3,9 +3,20 @@ import os
 import subprocess
 import sys
 import time
+import threading
 
 FROZEN = getattr(sys, "frozen", False)
-ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
+
+def data_root(app_dir, frozen, local_app_data=None):
+    """An installer marker opts in to writable per-user data; portable is the default."""
+    if frozen and (app_dir / "installed.flag").is_file():
+        if not local_app_data:
+            raise RuntimeError("LOCALAPPDATA is required for an installed build.")
+        return Path(local_app_data) / "UltimateTranscriber"
+    return app_dir
+
+ROOT = data_root(APP_DIR, FROZEN, os.environ.get("LOCALAPPDATA"))
 RESOURCES = Path(sys._MEIPASS) if FROZEN else ROOT
 RUNTIMES = ROOT / ".runtimes"
 PACKAGES = {
@@ -54,10 +65,11 @@ def repair_moved_environments(python_dir):
                 continue
             old_home = Path(line.split("=", 1)[1].strip())
             candidate = python_dir / old_home.name
-            if not (candidate / "python.exe").exists():
-                # uv's version alias can be a Windows junction to the old folder.
-                pattern = old_home.name.replace("-windows-", ".*-windows-")
-                candidate = next((p for p in python_dir.glob(pattern) if (p / "python.exe").exists()), candidate)
+            # Prefer the versioned directory over uv's absolute Windows junction,
+            # which can still point to the old location after copying a folder.
+            pattern = old_home.name.replace("-windows-", ".*-windows-")
+            candidate = next((p for p in python_dir.glob(pattern)
+                              if (p / "python.exe").exists() and not p.is_symlink()), candidate)
             if candidate != old_home and (candidate / "python.exe").exists():
                 # Refresh uv's Python trampoline without removing installed packages.
                 subprocess.run(uv_command() + ["venv", "--allow-existing", "--relocatable",
@@ -84,8 +96,20 @@ def setup_commands(name):
     if not python_for(name).exists():
         commands.append(uv_command() + ["venv", "--python", "3.11", "--relocatable"] + (["--managed-python"] if FROZEN else []) + [str(RUNTIMES / name)])
     packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else []) + (["transformers==4.57.6"] if name == "mt3" else [])
-    commands.append(uv_command() + ["pip", "install", "--python", python, *packages])
+    commands.append(uv_command() + ["pip", "install", "--python", python] + (["--torch-backend", "auto"] if name == "pymss" else []) + packages)
     return commands
+
+def nvidia_setup_command():
+    return uv_command() + ['pip', 'install', '--python', str(python_for('pymss')),
+                           '--torch-backend', 'cu128', '--reinstall-package', 'torch', 'torch==2.9.1']
+
+
+def gpu_check_command():
+    script = ("import torch; print('PyTorch:', torch.__version__); "
+              "print('CUDA runtime:', torch.version.cuda or 'not installed'); "
+              "print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() "
+              "else 'not available - check the NVIDIA driver and CUDA-enabled PyTorch')")
+    return [str(python_for('pymss')), '-c', script]
 
 def command_for(model, audio, output, device, music_to_midi_cli=""):
     audio, output = str(audio), str(output)
@@ -104,21 +128,71 @@ def command_for(model, audio, output, device, music_to_midi_cli=""):
     variants = {"MR-MT3": "mr_mt3", "MT3 PyTorch": "mt3_pytorch", "YourMT3": "yourmt3"}
     return [str(executable("mt3", "mt3-infer")), "transcribe", audio, "-o", output, "-m", variants[model], "--device", device]
 
-def run(command, log):
-    log("$ " + subprocess.list2cmdline(command) + "\n")
-    env = os.environ.copy()
-    env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONUTF8"] = "1"
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    last_progress = 0.0
-    for line in process.stdout:
-        if line.startswith("[") and "%" in line:
-            now = time.monotonic()
-            if now - last_progress < 1:
-                continue
-            last_progress = now
-        log(line)
-    code = process.wait()
-    if code:
-        raise RuntimeError(f"Command failed with exit code {code}. See the activity log above.")
+class JobCancelled(Exception):
+    """The user stopped the current operation."""
 
+
+class Job:
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self._lock = threading.Lock()
+        self._process = None
+
+    def cancel(self):
+        self.cancelled.set()
+        with self._lock:
+            process = self._process
+        if process and process.poll() is None:
+            if os.name == 'nt':
+                result = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), check=False)
+                if result.returncode and process.poll() is None: process.terminate()
+            else:
+                process.terminate()
+
+    def run(self, command, log, progress=None, capture=False):
+        if self.cancelled.is_set():
+            raise JobCancelled()
+        log('$ ' + subprocess.list2cmdline(command) + '\n')
+        env = os.environ.copy()
+        env['PYTHONUNBUFFERED'] = '1'
+        env['PYTHONUTF8'] = '1'
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE if capture else subprocess.STDOUT,
+                                   text=True, encoding='utf-8', errors='replace', bufsize=1, env=env,
+                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        with self._lock:
+            self._process = process
+        if self.cancelled.is_set():
+            self.cancel()
+        try:
+            if capture:
+                output, errors = process.communicate()
+                if self.cancelled.is_set(): raise JobCancelled()
+                if process.returncode: raise RuntimeError(errors.strip() or f'Command failed with exit code {process.returncode}.')
+                return output
+            last_progress = 0.0
+            for line in process.stdout:
+                if line.startswith('UT_PROGRESS|'):
+                    parts = line.strip().split('|', 3)
+                    if len(parts) == 4 and progress:
+                        try: progress(float(parts[1]), float(parts[2]), parts[3])
+                        except ValueError: pass
+                    continue
+                if line.startswith('[') and '%' in line:
+                    now = time.monotonic()
+                    if now - last_progress < 1: continue
+                    last_progress = now
+                log(line)
+            code = process.wait()
+            if self.cancelled.is_set(): raise JobCancelled()
+            if code: raise RuntimeError(f'Command failed with exit code {code}. See the activity log above.')
+        finally:
+            if process.stdout: process.stdout.close()
+            if process.stderr: process.stderr.close()
+            with self._lock:
+                self._process = None
+
+
+def run(command, log, job=None, progress=None):
+    return (job or Job()).run(command, log, progress=progress)

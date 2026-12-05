@@ -34,3 +34,9 @@ Choose **Settings ? Appearance ? Dark** to use dark mode. The choice and the las
 ## Music-to-MIDI workflows
 
 [Music-to-MIDI](https://github.com/mason369/music-to-midi) is a separate application which combines multiple models. Its YourMT3+ and MIROS workflows are available in the transcription list through its CLI. Obtain and extract its Windows GPU release, then choose its `MusicToMidiCLI.exe` in Settings. Its current Windows release is very large (roughly 28 GB) and requires compatible NVIDIA CUDA hardware. UltimateTranscriber does not install or embed that application, and its own files and caches remain wherever you put its distribution. Select `auto` or `cuda` as the device for this integration. The external CLI writes results in the selected output folder, in its own job subfolders.
+
+## Future installer packaging
+
+The default frozen build is portable and stores data next to the executable. A future Windows installer can place `installed.flag` beside `UltimateTranscriber.exe`; the app then stores runtimes, caches, models, settings and outputs under `%LOCALAPPDATA%/UltimateTranscriber`. The installer must preserve that per-user directory during upgrades and uninstall, and keep `_internal` with the executable. Do not write runtime data to the installation directory. The portable and installed modes use the same executable; an installer and release CI have not yet been implemented.
+
+For NVIDIA users, the separation page offers **Set up NVIDIA GPU** and **Check GPU**. The setup downloads a CUDA-enabled PyTorch build into the pymss runtime; a compatible NVIDIA driver and sufficient disk space are required. Choose Auto or CUDA in Settings. Auto reports the device actually used and can still select CPU if the driver or runtime is unavailable.
