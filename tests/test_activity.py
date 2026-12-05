@@ -21,7 +21,18 @@ class ActivityTests(unittest.TestCase):
         self.assertIn('Processing audio',w.activity_view.toPlainText())
         self.assertTrue(w.log_window.isWindow())
         self.assertTrue(w.log_window.windowFlags() & Qt.WindowType.WindowMinMaxButtonsHint)
+        w.open_log(); self.application.processEvents(); self.assertTrue(w.log_window.isVisible())
+        w.log_window.close(); self.application.processEvents(); self.assertFalse(w.log_window.isVisible())
         w.close()
+
+    def test_separation_prepares_missing_pymss_on_first_visit(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            w=App(); self.assertFalse(w.catalog_requested)
+            with patch.object(backends, 'executable', return_value=Path(folder)/'missing.exe'), patch.object(w,'install') as install:
+                w.navigate(1)
+                install.assert_called_once_with('pymss')
+            w.close()
 
     def test_transkun_uses_inference_dependencies_without_ncls(self):
         commands=backends.setup_commands('transkun'); flattened=[arg for command in commands for arg in command]
