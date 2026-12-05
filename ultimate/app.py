@@ -1,9 +1,10 @@
 import json
+import os
 import queue
 import subprocess
 import threading
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
 from . import backends, score
 
@@ -20,7 +21,7 @@ class App(tk.Tk):
         self.title("UltimateTranscriber")
         self.geometry("1100x780")
         self.minsize(850, 620)
-        self.events = queue.Queue(); self.busy = False; self.catalog = []; self.notes = []
+        self.events = queue.Queue(); self.busy = False; self.catalog = []; self.notes = []; self.stem_vars = {}
         self.audio = tk.StringVar(); self.output = tk.StringVar(value=str(backends.ROOT / 'outputs'))
         self.device = tk.StringVar(value="cpu"); self.search = tk.StringVar(); self.model = tk.StringVar()
         self.titlebar()
@@ -39,9 +40,9 @@ class App(tk.Tk):
         tk.Label(bar, text='Separate sound. Compare models. Shape the score.', font=('Segoe UI', 10), bg='#172d37', fg='#a8c6c6').pack(anchor='w')
         common = ttk.Frame(self, padding=(16,8)); common.pack(fill='x')
         ttk.Label(common, text='Audio').grid(row=0,column=0,sticky='w'); ttk.Entry(common,textvariable=self.audio).grid(row=0,column=1,sticky='ew',padx=8)
-        ttk.Button(common,text='Browse…',command=lambda:self.choose_file(self.audio, [('Audio','*.wav *.mp3 *.flac *.ogg *.m4a'),('All files','*.*')])).grid(row=0,column=2)
+        ttk.Button(common,text='Browseâ€¦',command=lambda:self.choose_file(self.audio, [('Audio','*.wav *.mp3 *.flac *.ogg *.m4a'),('All files','*.*')])).grid(row=0,column=2)
         ttk.Label(common,text='Output').grid(row=1,column=0,sticky='w'); ttk.Entry(common,textvariable=self.output).grid(row=1,column=1,sticky='ew',padx=8)
-        ttk.Button(common,text='Browse…',command=self.choose_output).grid(row=1,column=2)
+        ttk.Button(common,text='Browseâ€¦',command=self.choose_output).grid(row=1,column=2)
         ttk.Label(common,text='Device').grid(row=0,column=3,padx=(16,4)); ttk.Combobox(common,textvariable=self.device,values=['cpu','auto','cuda','mps','xpu'],state='readonly',width=9).grid(row=0,column=4)
         common.columnconfigure(1,weight=1)
 
@@ -93,10 +94,21 @@ class App(tk.Tk):
         ttk.Label(opts,text='Selected model').pack(side='left'); ttk.Entry(opts,textvariable=self.model).pack(side='left',fill='x',expand=True,padx=8)
         ttk.Button(opts,text='Download model',command=self.download_model).pack(side='left',padx=4)
         ttk.Button(opts,text='Separate',command=self.run_separation).pack(side='left')
-        ttk.Label(self.separate,text='The model determines its available stems; pymss writes all outputs to the output folder.').pack(anchor='w',pady=6)
+        self.stem_row=ttk.Frame(self.separate); self.stem_row.pack(fill='x',pady=6)
+        ttk.Label(self.stem_row,text='Select a catalog model to choose stems.').pack(side='left')
     def catalog_selected(self,event):
         selection=self.catalog_view.selection()
-        if selection: self.model.set(self.catalog_view.item(selection[0],'text'))
+        if selection:
+            name=self.catalog_view.item(selection[0],'text'); self.model.set(name)
+            for widget in self.stem_row.winfo_children(): widget.destroy()
+            self.stem_vars = {}
+            entry=next((x for x in self.catalog if x.get('name') == name), {})
+            stems=[x.strip() for x in (entry.get('target_stem') or '').split('/') if x.strip()]
+            ttk.Label(self.stem_row,text='Save stems: ').pack(side='left')
+            for stem in stems:
+                var=tk.BooleanVar(value=True); self.stem_vars[stem]=var
+                ttk.Checkbutton(self.stem_row,text=stem,variable=var).pack(side='left')
+            if not stems: ttk.Label(self.stem_row,text='Catalog does not list stems; all outputs will be saved.').pack(side='left')
     def filter_catalog(self):
         for item in self.catalog_view.get_children(): self.catalog_view.delete(item)
         query=self.search.get().lower()
@@ -105,7 +117,7 @@ class App(tk.Tk):
     def load_catalog(self):
         def work():
             cmd=[str(backends.executable('pymss','pymss')),'list','--json']
-            result=subprocess.run(cmd,capture_output=True,text=True,errors='replace',check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            result=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',check=True,env={**os.environ, 'PYTHONUTF8':'1'},creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             self.events.put(('catalog',json.loads(result.stdout))); self.log('Catalog loaded.\n')
         self.task(work)
     def download_model(self):
@@ -115,7 +127,9 @@ class App(tk.Tk):
     def run_separation(self):
         try: audio,out=self.require_audio(); name=self.model.get().strip(); device=self.device.get(); assert name
         except Exception: messagebox.showerror('Separate','Choose an audio file and model.'); return
-        self.task(lambda:backends.run([str(backends.executable('pymss','pymss')),'infer',name,'-i',str(audio),'-o',str(out),'--save-as-folder','--device',device,'--format','wav'],self.log))
+        stems=[stem for stem,var in self.stem_vars.items() if var.get()]
+        if self.stem_vars and not stems: messagebox.showerror('Stems','Select at least one stem.'); return
+        self.task(lambda:backends.run([str(backends.python_for('pymss')),str(backends.ROOT/'ultimate'/'separate_worker.py'),name,str(audio),str(out),device,*stems],self.log))
     def make_transcribe(self):
         ttk.Label(self.transcribe,text='Select one or more engines to compare. Each writes to its own folder.',font=('Segoe UI',10)).pack(anchor='w')
         self.model_list=tk.Listbox(self.transcribe,selectmode='multiple',height=8,exportselection=False); self.model_list.pack(fill='both',expand=True,pady=8)
@@ -147,19 +161,20 @@ class App(tk.Tk):
         self.task(work)
     def make_editor(self):
         controls=ttk.Frame(self.editor); controls.pack(fill='x')
-        self.midi_path=tk.StringVar(); ttk.Button(controls,text='Open MIDI…',command=self.open_midi).grid(row=0,column=0)
+        self.midi_path=tk.StringVar(); ttk.Button(controls,text='Open MIDIâ€¦',command=self.open_midi).grid(row=0,column=0)
         ttk.Label(controls,textvariable=self.midi_path).grid(row=0,column=1,columnspan=7,sticky='w',padx=8)
         self.minimum=tk.StringVar(value='0.1'); self.velocity=tk.StringVar(value='20'); self.grid=tk.StringVar(value='0.25'); self.strength=tk.StringVar(value='1'); self.split=tk.StringVar(value=''); self.poly=tk.StringVar(value='0'); self.bpm=tk.StringVar(value='120')
-        for col,(label,var) in enumerate([('Min beats',self.minimum),('Min velocity',self.velocity),('Grid beats',self.grid),('Strength 0–1',self.strength),('Hand split MIDI',self.split),('Max voices',self.poly),('Export BPM',self.bpm)]):
+        for col,(label,var) in enumerate([('Min beats',self.minimum),('Min velocity',self.velocity),('Grid beats',self.grid),('Strength 0â€“1',self.strength),('Hand split MIDI',self.split),('Max voices',self.poly),('Export BPM',self.bpm)]):
             ttk.Label(controls,text=label).grid(row=1,column=col,sticky='w',padx=3,pady=(10,0)); ttk.Entry(controls,textvariable=var,width=12).grid(row=2,column=col,padx=3)
         row=ttk.Frame(self.editor); row.pack(fill='x',pady=8)
         ttk.Button(row,text='Preview cleanup',command=self.preview).pack(side='left')
-        ttk.Button(row,text='Export MIDI…',command=lambda:self.export(False)).pack(side='left',padx=6)
-        ttk.Button(row,text='Export MusicXML…',command=lambda:self.export(True)).pack(side='left')
+        ttk.Button(row,text='Export MIDIâ€¦',command=lambda:self.export(False)).pack(side='left',padx=6)
+        ttk.Button(row,text='Export MusicXMLâ€¦',command=lambda:self.export(True)).pack(side='left')
         self.table=ttk.Treeview(self.editor,columns=('pitch','start','duration','velocity','track'),show='headings')
         for c in ('pitch','start','duration','velocity','track'): self.table.heading(c,text=c.title()); self.table.column(c,width=90)
         self.table.pack(fill='both',expand=True)
-        ttk.Label(self.editor,text='Grid 0 disables quantization. Hand split assigns lower notes to a second part; max voices 0 leaves all voices.').pack(anchor='w')
+        self.table.bind('<Double-1>', self.edit_note)
+        ttk.Label(self.editor,text='Double-click a note to edit it. Grid 0 disables quantization; max voices 0 keeps all voices.').pack(anchor='w')
     def open_midi(self):
         path=filedialog.askopenfilename(filetypes=[('MIDI','*.mid *.midi')])
         if path:
@@ -176,6 +191,25 @@ class App(tk.Tk):
             for n in notes[:2000]: self.table.insert('', 'end',values=(n.pitch,round(n.start,3),round(n.duration,3),n.velocity,n.track))
             self.log(f'Preview: {len(notes)} notes (showing up to 2,000).\n')
         except Exception as e: messagebox.showerror('Cleanup',str(e))
+    def edit_note(self, event):
+        item=self.table.identify_row(event.y)
+        if not item: return
+        index=self.table.index(item)
+        notes=self.cleaned()
+        if index >= len(notes): return
+        n=notes[index]
+        text=simpledialog.askstring('Edit note', 'Pitch, start (beats), duration (beats), velocity, part',
+                                    initialvalue=f'{n.pitch}, {n.start}, {n.duration}, {n.velocity}, {n.track}', parent=self)
+        if text is None: return
+        try:
+            pitch,start,duration,velocity,track=[x.strip() for x in text.split(',')]
+            changed=score.Note(int(pitch),float(start),float(duration),int(velocity),int(track))
+            if not (0 <= changed.pitch <= 127 and 0 <= changed.velocity <= 127 and changed.start >= 0 and changed.duration > 0 and changed.track >= 0):
+                raise ValueError('Values are outside the valid range.')
+            notes[index]=changed
+            self.notes=notes
+            self.preview()
+        except Exception as exc: messagebox.showerror('Edit note',str(exc))
     def export(self,xml):
         try:
             notes=self.cleaned()

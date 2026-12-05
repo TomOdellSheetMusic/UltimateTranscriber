@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIMES = ROOT / ".runtimes"
@@ -22,8 +23,12 @@ def executable(name, command):
 def setup_commands(name):
     # uv can acquire a supported interpreter even when the desktop uses a newer Python.
     python = str(python_for(name))
-    return [[sys.executable, "-m", "uv", "venv", "--python", "3.11", str(RUNTIMES / name)],
-            [sys.executable, "-m", "uv", "pip", "install", "--python", python, PACKAGES[name]]]
+    commands = []
+    if not python_for(name).exists():
+        commands.append([sys.executable, "-m", "uv", "venv", "--python", "3.11", str(RUNTIMES / name)])
+    packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else [])
+    commands.append([sys.executable, "-m", "uv", "pip", "install", "--python", python, *packages])
+    return commands
 
 def command_for(model, audio, output, device):
     audio, output = str(audio), str(output)
@@ -41,8 +46,15 @@ def run(command, log):
     log("$ " + subprocess.list2cmdline(command) + "\n")
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    env["PYTHONUTF8"] = "1"
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    last_progress = 0.0
     for line in process.stdout:
+        if line.startswith("[") and "%" in line:
+            now = time.monotonic()
+            if now - last_progress < 1:
+                continue
+            last_progress = now
         log(line)
     code = process.wait()
     if code:

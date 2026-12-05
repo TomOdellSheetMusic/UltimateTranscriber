@@ -5,3 +5,4 @@ __pycache__/
 models/
 outputs/
 *.egg-info/
+.mt3_checkpoints/
