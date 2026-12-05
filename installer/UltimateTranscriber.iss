@@ -37,9 +37,6 @@ Name: "{autodesktop}\UltimateTranscriber"; Filename: "{app}\UltimateTranscriber.
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
-[Run]
-Filename: "{app}\UltimateTranscriber.exe"; Description: "Launch UltimateTranscriber"; Flags: nowait postinstall skipifsilent
-
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var AppPath, DataPath: String;

@@ -28,6 +28,13 @@ class JobTests(unittest.TestCase):
         backends.Job().run([sys.executable,'-c','print("UT_PROGRESS|4|10|working")'],logs.append,progress=lambda *args: events.append(args))
         self.assertEqual(events,[(4.0,10.0,'working')])
 
+    def test_windows_mount_error_explains_how_to_retry(self):
+        job=backends.Job(); lines=[]
+        script='import sys; print("error: Failed to create Python minor version link directory"); print("cause: os error 448"); sys.exit(2)'
+        with self.assertRaisesRegex(RuntimeError, 'Start menu'):
+            job.run([sys.executable, '-c', script], lines.append)
+        self.assertIn('cause: os error 448', ''.join(lines))
+
     def test_nvidia_setup_installs_cuda_torch_into_pymss_only(self):
         command=backends.nvidia_setup_command()
         self.assertIn(str(backends.python_for('pymss')),command)

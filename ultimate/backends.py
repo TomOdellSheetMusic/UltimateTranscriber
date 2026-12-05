@@ -37,6 +37,7 @@ def configure_portable_environment():
     data = ROOT / "data"
     paths = {
         "UV_CACHE_DIR": data / "cache" / "uv",
+        "UV_DATA_DIR": data / "uv",
         "UV_PYTHON_INSTALL_DIR": data / "python",
         "XDG_CACHE_HOME": data / "cache",
         "HF_HOME": data / "huggingface",
@@ -210,7 +211,9 @@ class Job:
                 return output
             last_progress = 0.0
             error_lines = deque(maxlen=12)
+            untrusted_mount = False
             for line in process.stdout:
+                if 'os error 448' in line.lower(): untrusted_mount = True
                 if line.strip() and ("error:" in line.lower() or "failed" in line.lower()):
                     error_lines.append(line.strip())
                 if line.startswith('UT_RESULT|'):
@@ -234,6 +237,8 @@ class Job:
             code = process.wait()
             if self.cancelled.is_set(): raise JobCancelled()
             if code:
+                if untrusted_mount:
+                    raise RuntimeError('Windows blocked a Python runtime mount point (error 448). Close UltimateTranscriber and reopen it from the Start menu, then retry. If it still fails, check your Windows security or managed-device settings; see the detailed log.')
                 detail = (': ' + error_lines[-1][:400]) if error_lines else ''
                 raise RuntimeError(f'Command failed with exit code {code}{detail}. Open the detailed log for more information.')
         finally:

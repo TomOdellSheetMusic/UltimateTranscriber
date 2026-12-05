@@ -15,7 +15,7 @@ try {
     $process = Start-Process -FilePath $installerPath -ArgumentList $args -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
     if (-not (Test-Path "$app/installed.flag")) { throw 'Installed-mode marker is missing.' }
-    $process = Start-Process -FilePath "$app/UltimateTranscriber.exe" -ArgumentList '--portable-self-test' -WindowStyle Hidden -Wait -PassThru
+    $process = Start-Process -FilePath "$app/UltimateTranscriber.exe" -ArgumentList '--portable-self-test','--test-runtime' -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Installed app self-test failed: $($process.ExitCode)" }
     $result = Join-Path $userData 'UltimateTranscriber/data/self-test/result.json'
     if (-not (Test-Path $result)) { throw 'The installed app did not write to the per-user data folder.' }
