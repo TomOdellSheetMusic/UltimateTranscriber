@@ -4,7 +4,7 @@ import os
 import subprocess
 import threading
 import time
-from datetime import datetime
+import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal, QUrl, QTimer, QProcess
@@ -127,6 +127,7 @@ class App(QMainWindow):
         self.events.update_ready.connect(self.update_downloaded)
         self.update_cancel = threading.Event(); self.update_running = False; self.update_path = ''; self.update_digest = ''
         self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.last_activity_progress = -1; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
+        self.task_log = []; self.last_error = ''
         self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}
         self.settings_path = backends.ROOT / 'data' / 'settings.json'
         self.catalog_cache_path = backends.ROOT / 'data' / 'pymss-catalog.json'
@@ -161,12 +162,12 @@ class App(QMainWindow):
             self.source_label.setText('Audio: '+Path(self.audio_path).name); self.overview_source.setText(self.audio_path)
         cached = model_catalog.load_cache(self.catalog_cache_path)
         if cached: self.show_catalog(cached, persist=False); self.catalog_requested = True
-        activity = QHBoxLayout(); self.status = label('Ready', 'muted'); activity.addWidget(self.status,1)
+        activity = QHBoxLayout(); status_text = QVBoxLayout(); status_text.setSpacing(2)
+        self.status = label('Ready', 'section', True); self.activity_detail = label('', 'muted', True)
+        status_text.addWidget(self.status); status_text.addWidget(self.activity_detail); activity.addLayout(status_text,1)
         self.cancel_button = button('Cancel task', self.cancel_task); self.cancel_button.setEnabled(False); activity.addWidget(self.cancel_button)
-        self.activity_button = button('Hide activity', self.toggle_activity); activity.addWidget(self.activity_button)
+        self.copy_error_button = button('Copy error details', self.copy_error); self.copy_error_button.setEnabled(False); activity.addWidget(self.copy_error_button)
         activity.addWidget(button('Open detailed log', self.open_log)); right_layout.addLayout(activity)
-        self.activity_view = QTextEdit(); self.activity_view.setReadOnly(True); self.activity_view.setMaximumHeight(110)
-        self.activity_view.document().setMaximumBlockCount(300); right_layout.addWidget(self.activity_view)
         self.log_window = QDialog(self, Qt.WindowType.Window | Qt.WindowType.WindowMinMaxButtonsHint | Qt.WindowType.WindowCloseButtonHint)
         self.log_window.setWindowTitle('UltimateTranscriber - Detailed log'); self.log_window.resize(900,600)
         log_layout=QVBoxLayout(self.log_window); log_layout.addWidget(label('Detailed diagnostic log','section'))
@@ -295,7 +296,7 @@ class App(QMainWindow):
         layout.addWidget(self.stems_frame)
 
     def build_transcription(self):
-        layout = self.page('STEP 03', 'Choose how to transcribe', 'Select one or more models to compare. Each result is saved in its own folder.')
+        layout = self.page('STEP 03', 'Choose how to transcribe', 'Selected models each transcribe the same audio, one at a time. Compare their separate results in the output folder.')
         scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame); contents=QWidget(); grid=QGridLayout(contents); grid.setContentsMargins(0,0,0,0); grid.setSpacing(10)
         self.model_checks = {}; self.model_status = {}
         for index,(name,(backend,description)) in enumerate(MODELS.items()):
@@ -427,11 +428,14 @@ class App(QMainWindow):
             self.log_window.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
             self.refresh_model_status()
 
-    def toggle_activity(self):
-        self.activity_view.setVisible(not self.activity_view.isVisible())
-        self.activity_button.setText('Hide activity' if self.activity_view.isVisible() else 'Show activity')
     def add_activity(self, text):
-        self.activity_view.append(f"{datetime.now().strftime('%H:%M:%S')}  {text}")
+        summary = ' '.join(text.split())
+        self.activity_detail.setText(summary if len(summary) <= 200 else summary[:197]+'...')
+        self.activity_detail.setToolTip(text)
+    def copy_error(self):
+        if self.last_error:
+            QApplication.clipboard().setText(self.last_error)
+            self.add_activity('Error details copied to the clipboard.')
     def open_log(self):
         self.log_window.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
         self.log_window.show(); self.log_window.raise_(); self.log_window.activateWindow()
@@ -444,6 +448,7 @@ class App(QMainWindow):
                 self.add_activity('Diagnostic log saved.')
             except OSError as exc: QMessageBox.warning(self.log_window,'Unable to save log',str(exc))
     def append_log(self, text):
+        if self.busy: self.task_log.append(text)
         self.logview.moveCursor(self.logview.textCursor().MoveOperation.End); self.logview.insertPlainText(text); self.logview.ensureCursorVisible()
     def backend_available(self, backend):
         if backend == 'music-to-midi': return bool((self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file()) or backends.managed_music_to_midi_cli())
@@ -489,11 +494,13 @@ class App(QMainWindow):
             if name: self.select_downloaded_model(name)
         if message == 'Finished: Preparing pymss': self.load_catalog()
     def task_failed(self, message):
-        self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.catalog_requested = bool(self.catalog); self.status.setText('Something needs attention'); self.append_log('\nERROR: '+message+'\n')
-        self.add_activity('Task failed: '+message); QMessageBox.warning(self,'Unable to finish',message+'\n\nOpen the detailed log for diagnostic information.')
+        self.append_log('\nERROR: '+message+'\n')
+        self.last_error=''.join(self.task_log); self.copy_error_button.setEnabled(True)
+        self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.catalog_requested = bool(self.catalog); self.status.setText('Task failed')
+        self.add_activity(message.splitlines()[0] if message else 'Something went wrong. Copy error details for more information.')
     def task(self, action, description):
         if self.busy: QMessageBox.information(self,'Working','Cancel the current task or wait for it to finish.'); return
-        self.busy=True; self.job=backends.Job(); self.started_at=time.monotonic(); self.task_label=description; self.progress_label=''; self.last_activity_progress=-1
+        self.busy=True; self.job=backends.Job(); self.started_at=time.monotonic(); self.task_label=description; self.progress_label=''; self.last_activity_progress=-1; self.task_log=[]
         self.add_activity(description+'...')
         self.cancel_button.setEnabled(True); self.update_elapsed()
         def work():
@@ -503,7 +510,8 @@ class App(QMainWindow):
                 self.events.done.emit('Finished: '+description)
             except backends.JobCancelled:
                 self.log('\nTask cancelled.\n'); self.events.done.emit('Cancelled: '+description)
-            except Exception as exc: self.events.failed.emit(str(exc))
+            except Exception as exc:
+                self.log('\n'+traceback.format_exc()); self.events.failed.emit(str(exc))
         threading.Thread(target=work,daemon=True).start()
     def closeEvent(self, event):
         self.update_cancel.set()
@@ -667,17 +675,19 @@ class App(QMainWindow):
                 QMessageBox.warning(self,'Music-to-MIDI device','The Windows portable CLI is CUDA GPU-only. Select auto or cuda in Settings and use supported NVIDIA hardware.'); return
         def work():
             errors=[]
-            for model in models:
+            for index,model in enumerate(models,1):
                 folder=out/model.replace(' ','_'); folder.mkdir(parents=True,exist_ok=True)
                 try:
+                    self.events.activity.emit(f'Model {index} of {len(models)}: preparing {model}...')
                     backend=MODELS[model][0]
                     cli=self.prepare_music_to_midi() if backend == 'music-to-midi' else ''
                     if backend != 'music-to-midi': self.prepare_backend(backend)
-                    self.events.activity.emit('Transcribing with '+model+'...')
+                    self.events.activity.emit(f'Model {index} of {len(models)}: transcribing with {model}...')
                     backends.run(backends.command_for(model,audio,folder/(audio.stem+'.mid'),device, music_to_midi_cli=cli),self.log,job=self.job)
                     self.events.activity.emit(model+' result saved in '+str(folder))
                 except backends.JobCancelled: raise
-                except Exception as exc: errors.append(model+': '+str(exc)); self.log(errors[-1]+'\n')
+                except Exception as exc:
+                    errors.append(model+': '+str(exc)); self.log(traceback.format_exc()+'\n')
             if errors: raise RuntimeError('\n'.join(errors))
         self.task(work,'Transcribing audio')
     def open_midi(self):

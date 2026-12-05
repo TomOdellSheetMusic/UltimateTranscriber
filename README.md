@@ -63,7 +63,7 @@ The separation browser has Downloaded and Available lists. It caches the pymss c
 
 The application prepares its model runtime and downloads weights automatically when a workflow needs them. Transkun uses a bundled FFmpeg binary and does not need system FFmpeg or Microsoft C++ Build Tools. Internet access and disk space are still needed for the initial downloads; the separate Music-to-MIDI integration has its own distribution and GPU requirements. Model-specific access conditions such as MuScriptor's Hugging Face license acceptance still apply.
 
-The Activity panel shows task milestones and progress. Open detailed log launches an independent, resizable diagnostic window with minimize, maximize and close controls. The log window retains the most recent 20,000 lines for the current session and can be saved to a text file.
+The status area shows the current task, its latest step, and progress. When a task fails, **Copy error details** copies that task's full diagnostic output and exception details. Open detailed log launches an independent, resizable diagnostic window with minimize, maximize and close controls. The log window retains the most recent 20,000 lines for the current session and can be saved to a text file.
 
 ## YouTube links
 

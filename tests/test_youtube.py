@@ -48,7 +48,6 @@ class YouTubeTests(unittest.TestCase):
                 # Windows may return the long path for a file created via an 8.3 path.
                 self.assertTrue(Path(window.audio_path).samefile(audio))
                 self.assertEqual(window.locations['audio'],'previous-local-folder')
-                self.assertIn('ready to use',window.activity_view.toPlainText())
             window.close()
 
 if __name__ == '__main__': unittest.main()

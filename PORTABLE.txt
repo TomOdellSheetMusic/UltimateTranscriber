@@ -30,8 +30,9 @@ pymss models appear in Downloaded and Available lists. The catalog is cached in
 data; downloaded models work without an internet connection. Refresh model lists
 reads the catalog installed with pymss and checks local model files.
 
-Model runtimes are prepared automatically on first use. The Activity panel shows
-major steps; Open detailed log opens a separate resizable window for diagnostics.
+Model runtimes are prepared automatically on first use. The status area shows
+the current step. Copy error details copies the failed task's diagnostic output;
+Open detailed log opens a separate resizable window for diagnostics.
 
 YouTube links can be imported as WAV audio. The yt-dlp downloader, Deno runtime
 and FFmpeg are installed automatically in the portable folder. Update YouTube
