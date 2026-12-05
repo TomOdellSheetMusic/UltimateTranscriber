@@ -23,7 +23,7 @@ def setup_commands(name):
     # uv can acquire a supported interpreter even when the desktop uses a newer Python.
     python = str(python_for(name))
     return [[sys.executable, "-m", "uv", "venv", "--python", "3.11", str(RUNTIMES / name)],
-            [python, "-m", "pip", "install", PACKAGES[name]]]
+            [sys.executable, "-m", "uv", "pip", "install", "--python", python, PACKAGES[name]]]
 
 def command_for(model, audio, output, device):
     audio, output = str(audio), str(output)
@@ -47,3 +47,4 @@ def run(command, log):
     code = process.wait()
     if code:
         raise RuntimeError(f"Command failed with exit code {code}. See the activity log above.")
+
