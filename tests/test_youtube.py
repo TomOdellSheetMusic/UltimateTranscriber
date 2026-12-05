@@ -45,7 +45,8 @@ class YouTubeTests(unittest.TestCase):
                     self.application.processEvents(); time.sleep(.02)
                 self.application.processEvents()
                 self.assertFalse(window.busy)
-                self.assertEqual(window.audio_path,str(audio))
+                # Windows may return the long path for a file created via an 8.3 path.
+                self.assertTrue(Path(window.audio_path).samefile(audio))
                 self.assertEqual(window.locations['audio'],'previous-local-folder')
                 self.assertIn('ready to use',window.activity_view.toPlainText())
             window.close()
