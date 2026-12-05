@@ -19,6 +19,7 @@ try {
     if ($process.ExitCode -ne 0) { throw "Installed app self-test failed: $($process.ExitCode)" }
     $result = Join-Path $userData 'UltimateTranscriber/data/self-test/result.json'
     if (-not (Test-Path $result)) { throw 'The installed app did not write to the per-user data folder.' }
+    if ($env:GITHUB_SHA -and (Get-Content $result -Raw | ConvertFrom-Json).build_commit -ne $env:GITHUB_SHA) { throw 'Installed build metadata does not match the GitHub commit.' }
     $process = Start-Process -FilePath $installerPath -ArgumentList $args -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -ne 0 -or -not (Test-Path $result)) { throw 'Upgrade failed or removed user data.' }
     $process = Start-Process -FilePath "$app/unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -WindowStyle Hidden -Wait -PassThru

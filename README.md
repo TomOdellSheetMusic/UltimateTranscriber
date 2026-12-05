@@ -49,6 +49,10 @@ The GitHub Actions Windows workflow tests the app, builds the installer and port
 
 The builds are unsigned; Windows SmartScreen may show a warning until a code-signing certificate and signing process are configured. Review the third-party distribution obligations in [MODEL_LICENSES.md](MODEL_LICENSES.md). Inno Setup's license must permit your intended build use, including commercial use where applicable.
 
+## Application updates
+
+Open **Updates** to check the Nightly channel. Windows builds also check automatically after launch and download a newer nightly in the background. Downloads are stored under the app's `data/updates` folder and verified against GitHub's SHA-256 asset digest. For an installed copy, choose **Install update** when ready; this closes the app and opens setup. For a portable copy, choose **Open download folder** and extract the ZIP over the application files while preserving your data. Stable is shown but unavailable until a stable release channel exists. Development builds without GitHub build metadata cannot identify their current commit and will offer the latest nightly.
+
 For NVIDIA users, the separation page offers **Set up NVIDIA GPU** and **Check GPU**. The setup downloads a CUDA-enabled PyTorch build into the pymss runtime; a compatible NVIDIA driver and sufficient disk space are required. Choose Auto or CUDA in Settings. Auto reports the device actually used and can still select CPU if the driver or runtime is unavailable.
 
 ## Separation models offline

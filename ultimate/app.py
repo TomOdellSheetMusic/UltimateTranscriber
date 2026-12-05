@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal, QUrl, QTimer
+from PySide6.QtCore import QObject, Qt, Signal, QUrl, QTimer, QProcess
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QTextEdit, QTextBrowser, QVBoxLayout, QWidget, QTabWidget, QDialog,
 )
-from . import backends, score, model_catalog, youtube
+from . import backends, score, model_catalog, youtube, updates
 
 MODELS = {
     "Basic Pitch": ("basic-pitch", "A lightweight starting point for individual instruments."),
@@ -90,6 +90,8 @@ class Events(QObject):
     gpu_report = Signal(str)
     activity = Signal(str)
     audio_ready = Signal(str)
+    update_status = Signal(str)
+    update_ready = Signal(str, str)
 
 
 def label(text, name=None, wrap=False):
@@ -121,6 +123,9 @@ class App(QMainWindow):
         self.events.gpu_report.connect(lambda report: QMessageBox.information(self, 'pymss device check', report))
         self.events.activity.connect(self.add_activity)
         self.events.audio_ready.connect(self.use_downloaded_audio)
+        self.events.update_status.connect(self.update_status_changed)
+        self.events.update_ready.connect(self.update_downloaded)
+        self.update_cancel = threading.Event(); self.update_running = False; self.update_path = ''; self.update_digest = ''
         self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.last_activity_progress = -1; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
         self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}
         self.settings_path = backends.ROOT / 'data' / 'settings.json'
@@ -149,7 +154,7 @@ class App(QMainWindow):
         outer.addWidget(sidebar)
         right = QWidget(); right_layout = QVBoxLayout(right); right_layout.setContentsMargins(32,26,32,20); right_layout.setSpacing(12); outer.addWidget(right,1)
         top = QHBoxLayout(); self.source_label = label('No audio selected', 'muted'); self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        top.addWidget(self.source_label,1); top.addWidget(button('YouTube link', self.youtube_dialog)); top.addWidget(button('Choose audio', self.choose_audio)); top.addWidget(button('Open output', self.open_output)); top.addWidget(button('Settings', self.show_settings)); right_layout.addLayout(top)
+        top.addWidget(self.source_label,1); top.addWidget(button('YouTube link', self.youtube_dialog)); top.addWidget(button('Choose audio', self.choose_audio)); top.addWidget(button('Open output', self.open_output)); top.addWidget(button('Updates', self.show_updates)); top.addWidget(button('Settings', self.show_settings)); right_layout.addLayout(top)
         self.pages = QStackedWidget(); right_layout.addWidget(self.pages,1)
         self.build_overview(); self.build_separation(); self.build_transcription(); self.build_score()
         if self.audio_path:
@@ -167,9 +172,73 @@ class App(QMainWindow):
         log_layout=QVBoxLayout(self.log_window); log_layout.addWidget(label('Detailed diagnostic log','section'))
         self.logview=QTextEdit(); self.logview.setReadOnly(True); self.logview.document().setMaximumBlockCount(20000); log_layout.addWidget(self.logview)
         log_actions=QHBoxLayout(); log_actions.addStretch(); log_actions.addWidget(button('Save log...',self.save_log)); log_layout.addLayout(log_actions)
+        self.build_updates_window()
         self.timer=QTimer(self); self.timer.timeout.connect(self.update_elapsed); self.timer.start(1000)
         self.add_activity('Ready. Dependencies and models are prepared automatically when needed.')
         self.navigate(0)
+        if backends.FROZEN and os.name == 'nt': QTimer.singleShot(4000, self.check_updates)
+
+    def build_updates_window(self):
+        self.updates_window=QDialog(self, Qt.WindowType.Window | Qt.WindowType.WindowCloseButtonHint)
+        self.updates_window.setWindowTitle('Application updates'); self.updates_window.resize(520,260)
+        layout=QVBoxLayout(self.updates_window); layout.addWidget(label('Application updates','section'))
+        self.update_channel=QComboBox(); self.update_channel.addItems(['Nightly', 'Stable (not available yet)'])
+        self.update_channel.model().item(1).setEnabled(False)
+        layout.addWidget(label('Update channel','muted')); layout.addWidget(self.update_channel)
+        self.update_message=label('Checks for nightly updates and downloads them automatically.','muted',True); layout.addWidget(self.update_message)
+        layout.addWidget(label('Nightly builds may change frequently. Downloads are verified against GitHub’s SHA-256 digest.','muted',True))
+        row=QHBoxLayout(); self.update_check_button=button('Check now',self.check_updates); row.addWidget(self.update_check_button)
+        self.update_install_button=button('Install update',self.open_update,True); self.update_install_button.setEnabled(False); row.addWidget(self.update_install_button); layout.addLayout(row)
+    def show_updates(self):
+        self.updates_window.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
+        self.updates_window.show(); self.updates_window.raise_(); self.updates_window.activateWindow()
+    def update_status_changed(self, message):
+        if message: self.update_message.setText(message)
+        if not self.update_running: self.update_check_button.setEnabled(True)
+    def update_downloaded(self, path, digest):
+        self.update_path=path; self.update_digest=digest; self.update_install_button.setEnabled(True)
+        installed=(backends.APP_DIR/'installed.flag').is_file()
+        self.update_install_button.setText('Install update' if installed else 'Open download folder')
+        self.update_message.setText('Update downloaded and verified. '+('Install it when you are ready.' if installed else 'Extract the ZIP to update your portable copy.'))
+        self.add_activity('A nightly update is ready. Open Updates to continue.')
+    def check_updates(self):
+        if self.update_running: return
+        if os.name != 'nt': self.update_message.setText('Automatic updates are available for Windows builds.'); return
+        self.update_running=True; self.update_check_button.setEnabled(False); self.update_message.setText('Checking GitHub for a nightly update...')
+        self.update_install_button.setEnabled(False); self.update_path=''; self.update_digest=''
+        installed=(backends.APP_DIR/'installed.flag').is_file()
+        def work():
+            try:
+                asset=updates.find_nightly(installed, updates.current_commit(backends.RESOURCES))
+                if not asset:
+                    message='You are using the latest nightly build.'
+                else:
+                    self.events.update_status.emit('Downloading the nightly update...')
+                    last=[0.0]
+                    def progress(done,total):
+                        now=time.monotonic()
+                        if now-last[0] >= 1 or done == total:
+                            self.events.update_status.emit(f'Downloading update: {done / total * 100:.0f}%'); last[0]=now
+                    path=updates.download_update(asset,backends.ROOT/'data'/'updates',progress,self.update_cancel)
+                    self.events.update_ready.emit(str(path),asset['digest']); message=''
+            except Exception as exc:
+                message='Update check failed: '+str(exc)
+            finally:
+                self.update_running=False
+                self.events.update_status.emit(message)
+        threading.Thread(target=work,daemon=True).start()
+    def open_update(self):
+        if not self.update_path: return
+        path=Path(self.update_path)
+        try:
+            if not path.is_file() or updates.file_hash(path) != self.update_digest: raise ValueError('The downloaded update is missing or has changed. Check for updates again.')
+            if not (backends.APP_DIR/'installed.flag').is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent))); return
+            if self.busy: raise ValueError('Finish or cancel the current task before installing an update.')
+            started, _ = QProcess.startDetached(str(path), [])
+            if not started: raise RuntimeError('Windows could not start the installer.')
+            self.close()
+        except (OSError, ValueError, RuntimeError) as exc: QMessageBox.warning(self,'Unable to open update',str(exc))
 
     def page(self, eyebrow, title, description, scroll=False):
         page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(0,12,0,0); layout.setSpacing(13)
@@ -437,6 +506,7 @@ class App(QMainWindow):
             except Exception as exc: self.events.failed.emit(str(exc))
         threading.Thread(target=work,daemon=True).start()
     def closeEvent(self, event):
+        self.update_cancel.set()
         if self.job and self.busy:
             self.job.cancel()
         super().closeEvent(event)
