@@ -1,220 +1,323 @@
+"""Qt desktop workspace for UltimateTranscriber."""
 import json
 import os
-import queue
 import subprocess
 import threading
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
 from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, Signal, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+)
 from . import backends, score
 
-MODELS = ["Transkun", "Basic Pitch", "MuScriptor small", "MuScriptor medium", "MuScriptor large", "MR-MT3", "MT3 PyTorch", "YourMT3"]
+MODELS = {
+    "Basic Pitch": ("basic-pitch", "A lightweight starting point for individual instruments."),
+    "Transkun": ("transkun", "Specialized transcription for piano performances."),
+    "MuScriptor small": ("muscriptor", "Multi-instrument transcription; best choice for CPU."),
+    "MuScriptor medium": ("muscriptor", "Multi-instrument transcription with a larger model."),
+    "MuScriptor large": ("muscriptor", "Largest MuScriptor model; a GPU is recommended."),
+    "MR-MT3": ("mt3", "Multi-instrument transcription with MR-MT3."),
+    "MT3 PyTorch": ("mt3", "Multi-instrument transcription with MT3 PyTorch."),
+    "YourMT3": ("mt3", "Multi-track transcription with YourMT3."),
+}
 
-def backend_for(model):
-    if model.startswith("MuScriptor"): return "muscriptor"
-    if model in ("MR-MT3", "MT3 PyTorch", "YourMT3"): return "mt3"
-    return {"Transkun": "transkun", "Basic Pitch": "basic-pitch"}[model]
+STYLE = """
+QMainWindow, QWidget { background: #f5f5f1; color: #242d34; font-family: 'Segoe UI'; font-size: 13px; }
+QFrame#sidebar { background: #172d35; }
+QFrame#sidebar QLabel { background: transparent; color: #d3e2e0; }
+QLabel#brand { color: #ffffff; font-size: 19px; font-weight: 700; }
+QLabel#sidebarHint { color: #95b0ad; font-size: 12px; }
+QPushButton#nav { color: #c3d5d3; background: transparent; text-align: left; border: 0; border-radius: 8px; padding: 12px 14px; font-weight: 600; }
+QPushButton#nav:checked { color: white; background: #345960; }
+QPushButton#nav:hover { background: #284950; }
+QLabel#eyebrow { color: #567b75; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+QLabel#title { font-size: 30px; font-weight: 700; color: #172d35; }
+QLabel#subtitle { color: #647278; font-size: 14px; }
+QLabel#section { font-size: 17px; font-weight: 700; color: #20363a; }
+QLabel#muted { color: #69797c; }
+QFrame#card { background: #ffffff; border: 1px solid #e0e7e4; border-radius: 12px; }
+QFrame#card QLabel, QFrame#card QCheckBox { background: transparent; }
+QPushButton { background: #ffffff; border: 1px solid #cbd9d5; border-radius: 7px; padding: 9px 14px; font-weight: 600; }
+QPushButton:hover { background: #ecf4f1; }
+QPushButton#primary { background: #176f63; color: white; border: 0; padding: 10px 18px; }
+QPushButton#primary:hover { background: #12594f; }
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: white; border: 1px solid #cbd9d5; border-radius: 6px; padding: 7px; }
+QTableWidget, QTextEdit { background: white; border: 1px solid #e0e7e4; border-radius: 8px; gridline-color: #edf1ef; selection-background-color: #cce4dd; selection-color: #173a35; }
+QHeaderView::section { background: #f2f6f4; border: 0; padding: 8px; color: #58706d; font-weight: 600; }
+QCheckBox { spacing: 9px; font-weight: 600; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #8da7a0; border-radius: 4px; background: white; }
+QCheckBox::indicator:checked { background: #176f63; border: 1px solid #176f63; image: none; }
+QCheckBox::indicator:hover { border: 1px solid #176f63; }
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 0px; border: 0; }
+"""
 
-class App(tk.Tk):
+class Events(QObject):
+    log = Signal(str)
+    done = Signal(str)
+    failed = Signal(str)
+    catalog = Signal(object)
+
+
+def label(text, name=None, wrap=False):
+    widget = QLabel(text)
+    if name: widget.setObjectName(name)
+    widget.setWordWrap(wrap)
+    return widget
+
+
+def button(text, action, primary=False):
+    widget = QPushButton(text)
+    if primary: widget.setObjectName('primary')
+    widget.clicked.connect(action)
+    return widget
+
+
+def card():
+    frame = QFrame(); frame.setObjectName('card')
+    layout = QVBoxLayout(frame); layout.setContentsMargins(20, 18, 20, 18); layout.setSpacing(10)
+    return frame, layout
+
+
+class App(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.title("UltimateTranscriber")
-        self.geometry("1100x780")
-        self.minsize(850, 620)
-        self.events = queue.Queue(); self.busy = False; self.catalog = []; self.notes = []; self.stem_vars = {}
-        self.audio = tk.StringVar(); self.output = tk.StringVar(value=str(backends.ROOT / 'outputs'))
-        self.device = tk.StringVar(value="cpu"); self.search = tk.StringVar(); self.model = tk.StringVar()
-        self.titlebar()
-        tabs = ttk.Notebook(self); tabs.pack(fill="both", expand=True, padx=16, pady=8)
-        self.separate = ttk.Frame(tabs, padding=14); self.transcribe = ttk.Frame(tabs, padding=14); self.editor = ttk.Frame(tabs, padding=14)
-        tabs.add(self.separate, text="  1  Separate  "); tabs.add(self.transcribe, text="  2  Transcribe  "); tabs.add(self.editor, text="  3  Score cleanup  ")
-        self.make_separate(); self.make_transcribe(); self.make_editor()
-        bottom = ttk.Frame(self, padding=(16, 0, 16, 12)); bottom.pack(fill='x')
-        ttk.Label(bottom, text="ACTIVITY", font=('Segoe UI', 9, 'bold')).pack(anchor='w')
-        self.logview = tk.Text(bottom, height=7, wrap='word', bg='#17212b', fg='#d9e7ea', insertbackground='white'); self.logview.pack(fill='x')
-        self.after(100, self.poll)
+        self.setWindowTitle('UltimateTranscriber'); self.resize(1240, 850); self.setMinimumSize(900, 650)
+        self.events = Events(); self.events.log.connect(self.append_log); self.events.done.connect(self.task_done)
+        self.events.failed.connect(self.task_failed); self.events.catalog.connect(self.show_catalog)
+        self.busy = False; self.catalog = []; self.catalog_requested = False; self.stem_checks = []; self.notes = []
+        self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs')
+        self.setStyleSheet(STYLE)
+        root = QWidget(); self.setCentralWidget(root); outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
+        sidebar = QFrame(); sidebar.setObjectName('sidebar'); sidebar.setFixedWidth(225)
+        side = QVBoxLayout(sidebar); side.setContentsMargins(20,28,20,20); side.setSpacing(8)
+        side.addWidget(label('ULTIMATE', 'brand')); side.addWidget(label('TRANSCRIBER', 'sidebarHint')); side.addSpacing(38)
+        self.nav = []
+        for index, text in enumerate(['Overview', 'Separate audio', 'Transcribe', 'Refine score']):
+            nav = QPushButton(f'{index + 1:02}   {text}'); nav.setObjectName('nav'); nav.setCheckable(True)
+            nav.clicked.connect(lambda checked=False, i=index: self.navigate(i)); side.addWidget(nav); self.nav.append(nav)
+        side.addStretch(); side.addWidget(label('YOUR WORKSPACE', 'sidebarHint'))
+        side.addWidget(label('Audio stays on your computer.\nModels download when needed.', 'sidebarHint', True))
+        outer.addWidget(sidebar)
+        right = QWidget(); right_layout = QVBoxLayout(right); right_layout.setContentsMargins(32,26,32,20); right_layout.setSpacing(12); outer.addWidget(right,1)
+        top = QHBoxLayout(); self.source_label = label('No audio selected', 'muted'); self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        top.addWidget(self.source_label,1); top.addWidget(button('Choose audio', self.choose_audio)); top.addWidget(button('Open output', self.open_output)); top.addWidget(button('Settings', self.show_settings)); right_layout.addLayout(top)
+        self.pages = QStackedWidget(); right_layout.addWidget(self.pages,1)
+        self.build_overview(); self.build_separation(); self.build_transcription(); self.build_score()
+        activity = QHBoxLayout(); self.status = label('Ready', 'muted'); activity.addWidget(self.status,1)
+        self.activity_button = button('Show activity', self.toggle_activity); activity.addWidget(self.activity_button); right_layout.addLayout(activity)
+        self.logview = QTextEdit(); self.logview.setReadOnly(True); self.logview.setMaximumHeight(150); self.logview.hide(); right_layout.addWidget(self.logview)
+        self.navigate(0)
 
-    def titlebar(self):
-        bar = tk.Frame(self, bg='#172d37', padx=20, pady=14); bar.pack(fill='x')
-        tk.Label(bar, text='ULTIMATE / TRANSCRIBER', font=('Segoe UI', 16, 'bold'), bg='#172d37', fg='#f3f5ef').pack(anchor='w')
-        tk.Label(bar, text='Separate sound. Compare models. Shape the score.', font=('Segoe UI', 10), bg='#172d37', fg='#a8c6c6').pack(anchor='w')
-        common = ttk.Frame(self, padding=(16,8)); common.pack(fill='x')
-        ttk.Label(common, text='Audio').grid(row=0,column=0,sticky='w'); ttk.Entry(common,textvariable=self.audio).grid(row=0,column=1,sticky='ew',padx=8)
-        ttk.Button(common,text='Browse…',command=lambda:self.choose_file(self.audio, [('Audio','*.wav *.mp3 *.flac *.ogg *.m4a'),('All files','*.*')])).grid(row=0,column=2)
-        ttk.Label(common,text='Output').grid(row=1,column=0,sticky='w'); ttk.Entry(common,textvariable=self.output).grid(row=1,column=1,sticky='ew',padx=8)
-        ttk.Button(common,text='Browse…',command=self.choose_output).grid(row=1,column=2)
-        ttk.Label(common,text='Device').grid(row=0,column=3,padx=(16,4)); ttk.Combobox(common,textvariable=self.device,values=['cpu','auto','cuda','mps','xpu'],state='readonly',width=9).grid(row=0,column=4)
-        common.columnconfigure(1,weight=1)
+    def page(self, eyebrow, title, description):
+        page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(0,12,0,0); layout.setSpacing(13)
+        layout.addWidget(label(eyebrow, 'eyebrow')); layout.addWidget(label(title, 'title')); layout.addWidget(label(description, 'subtitle', True)); layout.addSpacing(8)
+        self.pages.addWidget(page)
+        return layout
 
-    def choose_file(self, var, types):
-        path = filedialog.askopenfilename(filetypes=types)
-        if path: var.set(path)
-    def choose_output(self):
-        path = filedialog.askdirectory()
-        if path: self.output.set(path)
-    def log(self, text): self.events.put(('log',text))
-    def poll(self):
-        try:
-            while True:
-                kind, value = self.events.get_nowait()
-                if kind == 'log': self.logview.insert('end',value); self.logview.see('end')
-                elif kind == 'done': self.busy=False
-                elif kind == 'catalog': self.catalog=value; self.filter_catalog()
-                elif kind == 'error': messagebox.showerror('UltimateTranscriber',value)
-        except queue.Empty: pass
-        self.after(100,self.poll)
-    def task(self, action):
-        if self.busy: messagebox.showinfo('Busy','Wait for the current operation to finish.'); return
-        self.busy=True
+    def navigate(self, index):
+        self.pages.setCurrentIndex(index)
+        for i, item in enumerate(self.nav): item.setChecked(i == index)
+        if index == 1 and not self.catalog_requested and backends.executable('pymss','pymss').exists():
+            self.load_catalog()
+
+    def build_overview(self):
+        layout = self.page('YOUR PROJECT', 'From audio to an editable score', 'Choose a song, then follow the steps that fit your music. You can also start with an existing MIDI file.')
+        source, box = card(); box.addWidget(label('1  Choose your audio', 'section'))
+        self.overview_source = label('No file selected yet', 'muted'); box.addWidget(self.overview_source)
+        row=QHBoxLayout(); row.addWidget(button('Choose an audio file', self.choose_audio, True)); row.addStretch(); box.addLayout(row); layout.addWidget(source)
+        steps = QHBoxLayout()
+        for title, description, action, target in [
+            ('2  Separate', 'Isolate vocals, drums, bass or other parts before transcription.', 'Explore separation', 1),
+            ('3  Transcribe', 'Turn audio into MIDI with one or more transcription models.', 'Choose models', 2),
+            ('4  Refine', 'Clean up notes, adjust timing and export an editable score.', 'Open score tools', 3)]:
+            frame, inner = card(); inner.addWidget(label(title, 'section')); inner.addWidget(label(description, 'muted', True)); inner.addStretch()
+            inner.addWidget(button(action, lambda checked=False, i=target: self.navigate(i))); steps.addWidget(frame)
+        layout.addLayout(steps,1)
+        layout.addWidget(label('Tip: skip separation when your recording already contains one instrument.', 'muted', True))
+
+    def build_separation(self):
+        layout = self.page('STEP 02 / OPTIONAL', 'Separate your audio', 'Choose a model and the parts you want to keep. Model weights download automatically on first use.')
+        frame, box = card(); row=QHBoxLayout(); row.addWidget(label('Find a separation model', 'section')); row.addStretch()
+        row.addWidget(button('Install engine', lambda: self.install('pymss'))); row.addWidget(button('Load models', self.load_catalog)); box.addLayout(row)
+        self.search = QLineEdit(); self.search.setPlaceholderText('Search by name, instrument or architecture…'); self.search.textChanged.connect(self.filter_catalog); box.addWidget(self.search)
+        self.catalog_table = QTableWidget(0,3); self.catalog_table.setHorizontalHeaderLabels(['Model','Available parts','Architecture'])
+        self.catalog_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); self.catalog_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.catalog_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); self.catalog_table.verticalHeader().hide(); self.catalog_table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        self.catalog_table.itemSelectionChanged.connect(self.select_catalog_model); box.addWidget(self.catalog_table,1); layout.addWidget(frame,1)
+        self.stems_frame, self.stems_box=card(); self.selected_model = label('Select a model above', 'section'); self.stems_box.addWidget(self.selected_model)
+        self.stems_row = QHBoxLayout(); self.stems_box.addLayout(self.stems_row)
+        actions=QHBoxLayout(); actions.addWidget(button('Download model',self.download_model)); actions.addStretch(); actions.addWidget(button('Separate audio',self.run_separation,True)); self.stems_box.addLayout(actions)
+        layout.addWidget(self.stems_frame)
+
+    def build_transcription(self):
+        layout = self.page('STEP 03', 'Choose how to transcribe', 'Select one or more models to compare. Each result is saved in its own folder.')
+        scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame); contents=QWidget(); grid=QGridLayout(contents); grid.setContentsMargins(0,0,0,0); grid.setSpacing(10)
+        self.model_checks = {}; self.model_status = {}
+        for index,(name,(backend,description)) in enumerate(MODELS.items()):
+            frame, box = card(); check=QCheckBox(name); self.model_checks[name]=check; box.addWidget(check); box.addWidget(label(description,'muted',True))
+            state='Installed' if backends.python_for(backend).exists() and backends.executable(backend, {'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer'}[backend]).exists() else 'Install before use'
+            self.model_status[name] = label(state,'eyebrow'); box.addWidget(self.model_status[name]); grid.addWidget(frame,index//2,index%2)
+        scroll.setWidget(contents); layout.addWidget(scroll,1)
+        row=QHBoxLayout(); row.addWidget(label('MuScriptor requires Hugging Face access; its weights are non-commercial.','muted',True),1)
+        row.addWidget(button('Install selected',self.install_selected)); row.addWidget(button('Transcribe audio',self.run_transcription,True)); layout.addLayout(row)
+
+    def build_score(self):
+        layout = self.page('STEP 04', 'Refine your score', 'Open a MIDI, adjust the cleanup controls, and export a file you can edit in notation software.')
+        frame, box=card(); row=QHBoxLayout(); self.midi_label=label('No MIDI selected','muted'); row.addWidget(self.midi_label,1); row.addWidget(button('Open MIDI',self.open_midi)); box.addLayout(row)
+        form=QGridLayout(); self.settings={}
+        controls=[('Minimum note length', 'minimum', 0.1, 0, 16, 2),('Minimum velocity','velocity',20,0,127,0),('Timing grid (beats)','grid',0.25,0,16,2),('Quantize strength','strength',1,0,1,2),('Hand split (MIDI pitch)','split',60,0,127,0),('Maximum voices (0 = all)','poly',0,0,128,0),('Export tempo (BPM)','bpm',120,1,400,0)]
+        for index,(title,key,value,minimum,maximum,decimals) in enumerate(controls):
+            spin=QDoubleSpinBox() if decimals else QSpinBox(); spin.setRange(minimum,maximum); spin.setValue(value)
+            if decimals: spin.setDecimals(decimals); spin.setSingleStep(.05)
+            self.settings[key]=spin; form.addWidget(label(title,'muted'),(index//4)*2,index%4); form.addWidget(spin,(index//4)*2+1,index%4)
+        box.addLayout(form); self.split_check=QCheckBox('Assign piano hands using the split pitch'); box.addWidget(self.split_check)
+        row=QHBoxLayout(); row.addWidget(button('Preview cleanup',self.preview)); row.addStretch(); row.addWidget(button('Export MIDI',lambda:self.export(False))); row.addWidget(button('Export MusicXML',lambda:self.export(True),True)); box.addLayout(row); layout.addWidget(frame)
+        self.notes_table=QTableWidget(0,5); self.notes_table.setHorizontalHeaderLabels(['Pitch','Start (beats)','Length (beats)','Velocity','Part'])
+        self.notes_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch); self.notes_table.verticalHeader().hide(); layout.addWidget(self.notes_table,1)
+        layout.addWidget(label('Edit cells after previewing; export uses the edited values. Keep your original MIDI.', 'muted'))
+
+    def choose_audio(self):
+        path,_=QFileDialog.getOpenFileName(self,'Choose audio','','Audio files (*.wav *.mp3 *.flac *.ogg *.m4a);;All files (*)')
+        if path:
+            self.audio_path=path; self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
+
+    def open_output(self):
+        folder=Path(self.output_path); folder.mkdir(parents=True,exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve())))
+
+    def show_settings(self):
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox
+        dialog=QDialog(self); dialog.setWindowTitle('Workspace settings'); form=QFormLayout(dialog)
+        output=QLineEdit(self.output_path); pick=button('Browse',lambda: output.setText(QFileDialog.getExistingDirectory(dialog,'Output folder',output.text()) or output.text()))
+        line=QHBoxLayout(); line.addWidget(output); line.addWidget(pick); form.addRow('Output folder',line)
+        device=QComboBox(); device.addItems(['cpu','auto','cuda','mps','xpu']); device.setCurrentText(getattr(self,'device','cpu')); form.addRow('Device',device)
+        form.addRow(label('GPU support depends on the installed backend and hardware.','muted',True))
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); form.addRow(buttons)
+        if dialog.exec(): self.output_path=output.text(); self.device=device.currentText()
+
+    def toggle_activity(self):
+        self.logview.setVisible(not self.logview.isVisible()); self.activity_button.setText('Hide activity' if self.logview.isVisible() else 'Show activity')
+    def append_log(self, text):
+        self.logview.moveCursor(self.logview.textCursor().MoveOperation.End); self.logview.insertPlainText(text); self.logview.ensureCursorVisible()
+    def task_done(self, message):
+        self.busy=False; self.status.setText(message)
+        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer'}
+        for name,(backend,_) in MODELS.items():
+            self.model_status[name].setText('Installed' if backends.executable(backend,commands[backend]).exists() else 'Install before use')
+    def task_failed(self, message):
+        self.busy=False; self.catalog_requested = bool(self.catalog); self.status.setText('Something needs attention'); self.append_log('\nERROR: '+message+'\n')
+        self.logview.show(); self.activity_button.setText('Hide activity'); QMessageBox.warning(self,'Unable to finish',message)
+    def task(self, action, description):
+        if self.busy: QMessageBox.information(self,'Working','Please wait for the current task to finish.'); return
+        self.busy=True; self.status.setText(description)
         def work():
-            try: action(); self.log('\nFinished.\n')
-            except Exception as exc: self.log('\nERROR: '+str(exc)+'\n'); self.events.put(('error',str(exc)))
-            finally: self.events.put(('done',None))
+            try: action(); self.events.done.emit('Finished: '+description)
+            except Exception as exc: self.events.failed.emit(str(exc))
         threading.Thread(target=work,daemon=True).start()
-    def install(self,name):
+    def log(self, text): self.events.log.emit(text)
+    def install(self, name):
         def work():
             for cmd in backends.setup_commands(name): backends.run(cmd,self.log)
-        self.task(work)
+        self.task(work,'Installing '+name)
     def require_audio(self):
-        path=Path(self.audio.get())
-        if not path.is_file(): raise ValueError('Choose an existing audio file first.')
-        out=Path(self.output.get()); out.mkdir(parents=True,exist_ok=True)
-        return path,out
-    def make_separate(self):
-        row=ttk.Frame(self.separate); row.pack(fill='x')
-        ttk.Button(row,text='Install pymss',command=lambda:self.install('pymss')).pack(side='left')
-        ttk.Button(row,text='Refresh catalog',command=self.load_catalog).pack(side='left',padx=6)
-        ttk.Label(row,text='Search').pack(side='left',padx=(20,5)); ttk.Entry(row,textvariable=self.search).pack(side='left',fill='x',expand=True)
-        self.search.trace_add('write',lambda *_: self.filter_catalog())
-        self.catalog_view=ttk.Treeview(self.separate,columns=('type','stem','category'),show='tree headings',height=9)
-        for col,label,width in [('#0','Model',310),('type','Architecture',160),('stem','Target stem',130),('category','Category',180)]: self.catalog_view.heading(col,text=label); self.catalog_view.column(col,width=width)
-        self.catalog_view.pack(fill='both',expand=True,pady=8)
-        self.catalog_view.bind('<<TreeviewSelect>>',self.catalog_selected)
-        opts=ttk.Frame(self.separate); opts.pack(fill='x')
-        ttk.Label(opts,text='Selected model').pack(side='left'); ttk.Entry(opts,textvariable=self.model).pack(side='left',fill='x',expand=True,padx=8)
-        ttk.Button(opts,text='Download model',command=self.download_model).pack(side='left',padx=4)
-        ttk.Button(opts,text='Separate',command=self.run_separation).pack(side='left')
-        self.stem_row=ttk.Frame(self.separate); self.stem_row.pack(fill='x',pady=6)
-        ttk.Label(self.stem_row,text='Select a catalog model to choose stems.').pack(side='left')
-    def catalog_selected(self,event):
-        selection=self.catalog_view.selection()
-        if selection:
-            name=self.catalog_view.item(selection[0],'text'); self.model.set(name)
-            for widget in self.stem_row.winfo_children(): widget.destroy()
-            self.stem_vars = {}
-            entry=next((x for x in self.catalog if x.get('name') == name), {})
-            stems=[x.strip() for x in (entry.get('target_stem') or '').split('/') if x.strip()]
-            ttk.Label(self.stem_row,text='Save stems: ').pack(side='left')
-            for stem in stems:
-                var=tk.BooleanVar(value=True); self.stem_vars[stem]=var
-                ttk.Checkbutton(self.stem_row,text=stem,variable=var).pack(side='left')
-            if not stems: ttk.Label(self.stem_row,text='Catalog does not list stems; all outputs will be saved.').pack(side='left')
-    def filter_catalog(self):
-        for item in self.catalog_view.get_children(): self.catalog_view.delete(item)
-        query=self.search.get().lower()
-        for entry in self.catalog:
-            if query in json.dumps(entry).lower(): self.catalog_view.insert('', 'end', text=entry.get('name',''),values=(entry.get('model_type') or entry.get('architecture'),entry.get('target_stem'),entry.get('category_path') or entry.get('primary_category')))
+        if not self.audio_path or not Path(self.audio_path).is_file(): raise ValueError('Choose an existing audio file first.')
+        if not self.output_path.strip(): raise ValueError('Choose an output folder in Settings.')
+        out=Path(self.output_path); out.mkdir(parents=True,exist_ok=True); return Path(self.audio_path),out
     def load_catalog(self):
+        if self.busy: return
+        self.catalog_requested = True
         def work():
             cmd=[str(backends.executable('pymss','pymss')),'list','--json']
-            result=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',check=True,env={**os.environ, 'PYTHONUTF8':'1'},creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            self.events.put(('catalog',json.loads(result.stdout))); self.log('Catalog loaded.\n')
-        self.task(work)
+            result=subprocess.run(cmd,capture_output=True,text=True,encoding='utf-8',errors='replace',check=True,env={**os.environ,'PYTHONUTF8':'1'},creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            self.events.catalog.emit(json.loads(result.stdout))
+        self.task(work,'Loading separation models')
+    def show_catalog(self, entries): self.catalog=entries; self.filter_catalog()
+    def filter_catalog(self):
+        query=self.search.text().lower(); entries=[e for e in self.catalog if query in json.dumps(e).lower()]
+        self.catalog_table.setRowCount(len(entries))
+        for row,entry in enumerate(entries):
+            for col,value in enumerate((entry.get('name',''),entry.get('target_stem') or 'See model details',entry.get('model_type') or entry.get('architecture',''))):
+                self.catalog_table.setItem(row,col,QTableWidgetItem(str(value)))
+    def select_catalog_model(self):
+        row=self.catalog_table.currentRow()
+        if row < 0 or not self.catalog_table.item(row,0): return
+        name=self.catalog_table.item(row,0).text(); self.selected_model.setText(name)
+        while self.stems_row.count():
+            item=self.stems_row.takeAt(0)
+            if item.widget(): item.widget().deleteLater()
+        self.stem_checks=[]; entry=next((x for x in self.catalog if x.get('name')==name),{})
+        for stem in (entry.get('target_stem') or '').split('/'):
+            if stem.strip():
+                check=QCheckBox(stem.strip()); check.setChecked(True); self.stem_checks.append(check); self.stems_row.addWidget(check)
+        if not self.stem_checks: self.stems_row.addWidget(label('Stem names are unavailable; all outputs will be saved.','muted'))
+        self.stems_row.addStretch()
+    def selected_model_name(self):
+        row=self.catalog_table.currentRow(); return self.catalog_table.item(row,0).text() if row>=0 and self.catalog_table.item(row,0) else ''
     def download_model(self):
-        name=self.model.get().strip()
-        if not name: messagebox.showerror('Model','Select a model first.'); return
-        self.task(lambda:backends.run([str(backends.executable('pymss','pymss')),'download',name],self.log))
+        name=self.selected_model_name()
+        if not name: QMessageBox.information(self,'Choose a model','Select a separation model first.'); return
+        self.task(lambda:backends.run([str(backends.executable('pymss','pymss')),'download',name],self.log),'Downloading '+name)
     def run_separation(self):
-        try: audio,out=self.require_audio(); name=self.model.get().strip(); device=self.device.get(); assert name
-        except Exception: messagebox.showerror('Separate','Choose an audio file and model.'); return
-        stems=[stem for stem,var in self.stem_vars.items() if var.get()]
-        if self.stem_vars and not stems: messagebox.showerror('Stems','Select at least one stem.'); return
-        self.task(lambda:backends.run([str(backends.python_for('pymss')),str(backends.ROOT/'ultimate'/'separate_worker.py'),name,str(audio),str(out),device,*stems],self.log))
-    def make_transcribe(self):
-        ttk.Label(self.transcribe,text='Select one or more engines to compare. Each writes to its own folder.',font=('Segoe UI',10)).pack(anchor='w')
-        self.model_list=tk.Listbox(self.transcribe,selectmode='multiple',height=8,exportselection=False); self.model_list.pack(fill='both',expand=True,pady=8)
-        for model in MODELS: self.model_list.insert('end',model)
-        row=ttk.Frame(self.transcribe); row.pack(fill='x')
-        ttk.Button(row,text='Install selected engines',command=self.install_selected).pack(side='left')
-        ttk.Button(row,text='Transcribe selected',command=self.run_transcription).pack(side='left',padx=8)
-        ttk.Label(self.transcribe,text='MuScriptor weights are non-commercial. Basic Pitch device selection follows its installed runtime.').pack(anchor='w',pady=8)
-    def selected_models(self): return [MODELS[i] for i in self.model_list.curselection()]
+        try:
+            audio,out=self.require_audio(); name=self.selected_model_name()
+            if not name: raise ValueError('Select a separation model first.')
+            stems=[c.text() for c in self.stem_checks if c.isChecked()]
+            if self.stem_checks and not stems: raise ValueError('Select at least one part to save.')
+        except Exception as exc: QMessageBox.warning(self,'Check your selection',str(exc)); return
+        device=getattr(self,'device','cpu')
+        self.task(lambda:backends.run([str(backends.python_for('pymss')),str(backends.ROOT/'ultimate'/'separate_worker.py'),name,str(audio),str(out),device,*stems],self.log),'Separating audio')
+    def selected_models(self): return [name for name,check in self.model_checks.items() if check.isChecked()]
     def install_selected(self):
-        names=list(dict.fromkeys(backend_for(m) for m in self.selected_models()))
-        if not names: messagebox.showerror('Engines','Select at least one engine.'); return
+        names=list(dict.fromkeys(MODELS[m][0] for m in self.selected_models()))
+        if not names: QMessageBox.information(self,'Choose models','Select at least one transcription model.'); return
         def work():
             for name in names:
                 for cmd in backends.setup_commands(name): backends.run(cmd,self.log)
-        self.task(work)
+        self.task(work,'Installing transcription engines')
     def run_transcription(self):
-        try: audio,out=self.require_audio()
-        except Exception as e: messagebox.showerror('Audio',str(e)); return
-        models=self.selected_models(); device=self.device.get()
-        if not models: messagebox.showerror('Engines','Select at least one engine.'); return
+        try:
+            audio,out=self.require_audio(); models=self.selected_models()
+            if not models: raise ValueError('Select at least one transcription model.')
+        except Exception as exc: QMessageBox.warning(self,'Check your selection',str(exc)); return
+        device=getattr(self,'device','cpu')
         def work():
             errors=[]
             for model in models:
-                folder=out / model.replace(' ','_'); folder.mkdir(parents=True,exist_ok=True)
+                folder=out/model.replace(' ','_'); folder.mkdir(parents=True,exist_ok=True)
                 try: backends.run(backends.command_for(model,audio,folder/(audio.stem+'.mid'),device),self.log)
-                except Exception as e: errors.append(model+': '+str(e)); self.log(errors[-1]+'\n')
+                except Exception as exc: errors.append(model+': '+str(exc)); self.log(errors[-1]+'\n')
             if errors: raise RuntimeError('\n'.join(errors))
-        self.task(work)
-    def make_editor(self):
-        controls=ttk.Frame(self.editor); controls.pack(fill='x')
-        self.midi_path=tk.StringVar(); ttk.Button(controls,text='Open MIDI…',command=self.open_midi).grid(row=0,column=0)
-        ttk.Label(controls,textvariable=self.midi_path).grid(row=0,column=1,columnspan=7,sticky='w',padx=8)
-        self.minimum=tk.StringVar(value='0.1'); self.velocity=tk.StringVar(value='20'); self.grid=tk.StringVar(value='0.25'); self.strength=tk.StringVar(value='1'); self.split=tk.StringVar(value=''); self.poly=tk.StringVar(value='0'); self.bpm=tk.StringVar(value='120')
-        for col,(label,var) in enumerate([('Min beats',self.minimum),('Min velocity',self.velocity),('Grid beats',self.grid),('Strength 0–1',self.strength),('Hand split MIDI',self.split),('Max voices',self.poly),('Export BPM',self.bpm)]):
-            ttk.Label(controls,text=label).grid(row=1,column=col,sticky='w',padx=3,pady=(10,0)); ttk.Entry(controls,textvariable=var,width=12).grid(row=2,column=col,padx=3)
-        row=ttk.Frame(self.editor); row.pack(fill='x',pady=8)
-        ttk.Button(row,text='Preview cleanup',command=self.preview).pack(side='left')
-        ttk.Button(row,text='Export MIDI…',command=lambda:self.export(False)).pack(side='left',padx=6)
-        ttk.Button(row,text='Export MusicXML…',command=lambda:self.export(True)).pack(side='left')
-        self.table=ttk.Treeview(self.editor,columns=('pitch','start','duration','velocity','track'),show='headings')
-        for c in ('pitch','start','duration','velocity','track'): self.table.heading(c,text=c.title()); self.table.column(c,width=90)
-        self.table.pack(fill='both',expand=True)
-        self.table.bind('<Double-1>', self.edit_note)
-        ttk.Label(self.editor,text='Double-click a note to edit it. Grid 0 disables quantization; max voices 0 keeps all voices.').pack(anchor='w')
+        self.task(work,'Transcribing audio')
     def open_midi(self):
-        path=filedialog.askopenfilename(filetypes=[('MIDI','*.mid *.midi')])
+        path,_=QFileDialog.getOpenFileName(self,'Open MIDI','','MIDI files (*.mid *.midi)')
         if path:
-            try: self.notes=score.read_midi(path); self.midi_path.set(path); self.preview()
-            except Exception as e: messagebox.showerror('MIDI',str(e))
-    def cleaned(self):
-        strength=float(self.strength.get()); grid=float(self.grid.get()); bpm=float(self.bpm.get())
-        if not 0 <= strength <= 1 or grid < 0 or bpm <= 0: raise ValueError('Use a positive BPM, nonnegative grid and strength between 0 and 1.')
-        return score.clean(self.notes,float(self.minimum.get()),int(self.velocity.get()),grid,strength,int(self.split.get()) if self.split.get().strip() else None,int(self.poly.get()))
+            try: self.notes=score.read_midi(path); self.midi_label.setText(path); self.preview()
+            except Exception as exc: QMessageBox.warning(self,'Unable to open MIDI',str(exc))
     def preview(self):
         try:
-            notes=self.cleaned()
-            for item in self.table.get_children(): self.table.delete(item)
-            for n in notes[:2000]: self.table.insert('', 'end',values=(n.pitch,round(n.start,3),round(n.duration,3),n.velocity,n.track))
-            self.log(f'Preview: {len(notes)} notes (showing up to 2,000).\n')
-        except Exception as e: messagebox.showerror('Cleanup',str(e))
-    def edit_note(self, event):
-        item=self.table.identify_row(event.y)
-        if not item: return
-        index=self.table.index(item)
-        notes=self.cleaned()
-        if index >= len(notes): return
-        n=notes[index]
-        text=simpledialog.askstring('Edit note', 'Pitch, start (beats), duration (beats), velocity, part',
-                                    initialvalue=f'{n.pitch}, {n.start}, {n.duration}, {n.velocity}, {n.track}', parent=self)
-        if text is None: return
+            s=self.settings
+            notes=score.clean(self.notes,s['minimum'].value(),s['velocity'].value(),s['grid'].value(),s['strength'].value(),s['split'].value() if self.split_check.isChecked() else None,s['poly'].value())
+            self.notes_table.setRowCount(len(notes))
+            for row,n in enumerate(notes):
+                for col,value in enumerate((n.pitch,round(n.start,4),round(n.duration,4),n.velocity,n.track)): self.notes_table.setItem(row,col,QTableWidgetItem(str(value)))
+            self.status.setText(f'{len(notes)} notes in preview')
+        except Exception as exc: QMessageBox.warning(self,'Unable to preview',str(exc))
+    def export(self, xml):
         try:
-            pitch,start,duration,velocity,track=[x.strip() for x in text.split(',')]
-            changed=score.Note(int(pitch),float(start),float(duration),int(velocity),int(track))
-            if not (0 <= changed.pitch <= 127 and 0 <= changed.velocity <= 127 and changed.start >= 0 and changed.duration > 0 and changed.track >= 0):
-                raise ValueError('Values are outside the valid range.')
-            notes[index]=changed
-            self.notes=notes
-            self.preview()
-        except Exception as exc: messagebox.showerror('Edit note',str(exc))
-    def export(self,xml):
-        try:
-            notes=self.cleaned()
-            if not notes: raise ValueError('Open a MIDI with notes first.')
-            path=filedialog.asksaveasfilename(defaultextension='.musicxml' if xml else '.mid',filetypes=[('MusicXML','*.musicxml')] if xml else [('MIDI','*.mid')])
+            notes=[]
+            for row in range(self.notes_table.rowCount()):
+                values=[self.notes_table.item(row,col).text() for col in range(5)]
+                n=score.Note(int(values[0]),float(values[1]),float(values[2]),int(values[3]),int(values[4]))
+                if not (0<=n.pitch<=127 and n.start>=0 and n.duration>0 and 1<=n.velocity<=127 and n.track>=0): raise ValueError(f'Check the values in row {row+1}.')
+                notes.append(n)
+            if not notes: raise ValueError('Open a MIDI and preview the cleanup first.')
+            path,_=QFileDialog.getSaveFileName(self,'Export score','','MusicXML (*.musicxml)' if xml else 'MIDI (*.mid)')
             if path:
-                (score.save_musicxml if xml else score.save_midi)(notes,path,float(self.bpm.get())); self.log('Saved '+path+'\n')
-        except Exception as e: messagebox.showerror('Export',str(e))
+                if not Path(path).suffix: path += '.musicxml' if xml else '.mid'
+                (score.save_musicxml if xml else score.save_midi)(notes,path,self.settings['bpm'].value()); self.status.setText('Saved '+path)
+        except Exception as exc: QMessageBox.warning(self,'Unable to export',str(exc))
