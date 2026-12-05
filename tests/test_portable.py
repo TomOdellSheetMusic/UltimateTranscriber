@@ -1,4 +1,4 @@
-﻿import tempfile
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +11,8 @@ class PortableTests(unittest.TestCase):
             environment = root / '.runtimes' / 'engine'
             environment.mkdir(parents=True)
             old = root / 'old' / 'cpython-3.11-windows-x86_64-none'
+            old.mkdir(parents=True)
+            (old / 'python.exe').touch()
             (environment / 'pyvenv.cfg').write_text(f'home = {old}\n', encoding='utf-8')
             python = root / 'data' / 'python' / 'cpython-3.11.18-windows-x86_64-none'
             python.mkdir(parents=True)
