@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
-    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QTabWidget, QDialog,
+    QTableWidgetItem, QTextEdit, QTextBrowser, QVBoxLayout, QWidget, QTabWidget, QDialog,
 )
 from . import backends, score, model_catalog, youtube
 
@@ -26,8 +26,8 @@ MODELS = {
     "MR-MT3": ("mt3", "Multi-instrument transcription with MR-MT3."),
     "MT3 PyTorch": ("mt3", "Multi-instrument transcription with MT3 PyTorch."),
     "YourMT3": ("mt3", "Multi-track transcription with YourMT3."),
-    "Music-to-MIDI - YourMT3+": ("music-to-midi", "Use the linked project's YourMT3+ workflow; requires its Windows GPU CLI."),
-    "Music-to-MIDI - MIROS": ("music-to-midi", "Use the linked project's MIROS workflow; requires its Windows GPU CLI."),
+    "Music-to-MIDI - YourMT3+": ("music-to-midi", "Automatic setup: 26.71 GiB download plus extraction; Windows and NVIDIA GPU required. Some included components have restricted or unclear licenses."),
+    "Music-to-MIDI - MIROS": ("music-to-midi", "Automatic setup: 26.71 GiB download plus extraction; Windows and NVIDIA GPU required. MIROS has no declared upstream license."),
 }
 
 STYLE = """
@@ -217,6 +217,7 @@ class App(QMainWindow):
         self.catalog_tabs.currentChanged.connect(self.select_catalog_model)
         box.addWidget(self.catalog_tabs,1); layout.addWidget(frame,1)
         self.stems_frame, self.stems_box=card(); self.selected_model = label('Select a model above', 'section'); self.stems_box.addWidget(self.selected_model)
+        self.stems_box.addWidget(label('The catalog does not specify model weight licenses. Check the original model publisher before use.', 'muted', True))
         self.stems_row = QHBoxLayout(); self.stems_box.addLayout(self.stems_row)
         actions=QHBoxLayout(); self.download_button=button('Download model',self.download_model); self.download_button.setEnabled(False); actions.addWidget(self.download_button); actions.addStretch(); self.separate_button=button('Separate audio',self.run_separation,True); self.separate_button.setEnabled(False); actions.addWidget(self.separate_button); self.stems_box.addLayout(actions)
         layout.addWidget(self.stems_frame)
@@ -227,11 +228,17 @@ class App(QMainWindow):
         self.model_checks = {}; self.model_status = {}
         for index,(name,(backend,description)) in enumerate(MODELS.items()):
             frame, box = card(); check=QCheckBox(name); self.model_checks[name]=check; box.addWidget(check); box.addWidget(label(description,'muted',True))
-            state='Available' if self.backend_available(backend) else ('Configure CLI in Settings' if backend == 'music-to-midi' else 'Install before use')
+            state='Available' if self.backend_available(backend) else 'Install before use'
             self.model_status[name] = label(state.replace('Install before use','Prepared automatically on first use'),'eyebrow'); box.addWidget(self.model_status[name]); grid.addWidget(frame,index//2,index%2)
         scroll.setWidget(contents); layout.addWidget(scroll,1)
         row=QHBoxLayout(); row.addWidget(label('MuScriptor requires Hugging Face access; its weights are non-commercial.','muted',True),1)
-        row.addWidget(button('Prepare selected',self.install_selected)); row.addWidget(button('Transcribe audio',self.run_transcription,True)); layout.addLayout(row)
+        row.addWidget(button('Model licenses',self.show_model_licenses)); row.addWidget(button('Prepare selected',self.install_selected)); row.addWidget(button('Transcribe audio',self.run_transcription,True)); layout.addLayout(row)
+
+    def show_model_licenses(self):
+        dialog=QDialog(self); dialog.setWindowTitle('Model and project licenses'); dialog.resize(780,600)
+        layout=QVBoxLayout(dialog); view=QTextBrowser(); view.setOpenExternalLinks(True)
+        view.setMarkdown((backends.RESOURCES/'MODEL_LICENSES.md').read_text(encoding='utf-8'))
+        layout.addWidget(view); dialog.exec()
 
     def build_score(self):
         layout = self.page('STEP 04', 'Refine your score', 'Open a MIDI, adjust the cleanup controls, and export a file you can edit in notation software.')
@@ -336,7 +343,7 @@ class App(QMainWindow):
             if path: cli.setText(path)
         cli_row=QHBoxLayout(); cli_row.addWidget(cli); cli_row.addWidget(button('Browse',browse_cli)); form.addRow('Music-to-MIDI CLI',cli_row)
         form.addRow('',button('Get Music-to-MIDI release',lambda: QDesktopServices.openUrl(QUrl('https://github.com/mason369/music-to-midi/releases'))))
-        form.addRow(label('Music-to-MIDI requires its separately installed GPU release. GPU support depends on the backend.','muted',True))
+        form.addRow(label('Optional override. Otherwise the Windows NVIDIA release is downloaded automatically into the app data folder.','muted',True))
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); form.addRow(buttons)
         if dialog.exec():
             self.output_path=output.text(); self.device=device.currentText(); self.theme=theme.currentText()
@@ -366,7 +373,7 @@ class App(QMainWindow):
     def append_log(self, text):
         self.logview.moveCursor(self.logview.textCursor().MoveOperation.End); self.logview.insertPlainText(text); self.logview.ensureCursorVisible()
     def backend_available(self, backend):
-        if backend == 'music-to-midi': return bool(self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file())
+        if backend == 'music-to-midi': return bool((self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file()) or backends.managed_music_to_midi_cli())
         commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer','pymss':'pymss','youtube':'yt-dlp'}
         if not backends.executable(backend, commands[backend]).exists(): return False
         if backend in ('transkun', 'youtube'):
@@ -377,7 +384,7 @@ class App(QMainWindow):
         return True
     def refresh_model_status(self):
         for name,(backend,_) in MODELS.items():
-            self.model_status[name].setText('Available' if self.backend_available(backend) else ('Configure CLI in Settings' if backend == 'music-to-midi' else 'Prepared automatically on first use'))
+            self.model_status[name].setText('Available' if self.backend_available(backend) else 'Prepared automatically on first use')
     def update_progress(self, done, total, message):
         if not self.busy or not self.job or self.job.cancelled.is_set(): return
         self.progress_label = f'{message}: {min(100, max(0, done / total * 100)):.0f}%' if total > 0 else message
@@ -436,6 +443,19 @@ class App(QMainWindow):
         self.events.activity.emit('Preparing '+name+' for first use. This may take a few minutes...')
         for cmd in backends.setup_commands(name): backends.run(cmd,self.log,job=self.job)
         self.events.activity.emit(name+' is ready.')
+    def prepare_music_to_midi(self):
+        if self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file(): return self.music_to_midi_cli
+        existing=backends.managed_music_to_midi_cli()
+        if existing: return str(existing)
+        if os.name != 'nt': raise RuntimeError('Automatic Music-to-MIDI setup requires Windows and an NVIDIA GPU.')
+        self.events.activity.emit('Music-to-MIDI: downloading 26.71 GiB plus extraction. NVIDIA GPU required; see Model licenses for restrictions.')
+        for cmd in backends.setup_commands('music-to-midi-installer'): backends.run(cmd,self.log,job=self.job)
+        root=backends.ROOT/'data'/'music-to-midi'/'v1.11.0'
+        backends.run([str(backends.python_for('music-to-midi-installer')),str(backends.RESOURCES/'ultimate'/'music_to_midi_setup.py'),str(root)],self.log,job=self.job,progress=self.events.progress.emit)
+        cli=backends.managed_music_to_midi_cli()
+        if not cli: raise RuntimeError('Music-to-MIDI setup did not produce the expected executable.')
+        self.events.activity.emit('Music-to-MIDI is ready.')
+        return str(cli)
     def install(self, name):
         def work():
             self.events.activity.emit('Preparing '+name+'...')
@@ -555,14 +575,11 @@ class App(QMainWindow):
     def install_selected(self):
         names=list(dict.fromkeys(MODELS[m][0] for m in self.selected_models()))
         if not names: QMessageBox.information(self,'Choose models','Select at least one transcription model.'); return
-        if 'music-to-midi' in names:
-            names.remove('music-to-midi')
-            if not self.backend_available('music-to-midi'):
-                QMessageBox.information(self,'Music-to-MIDI setup','Download the Windows GPU release from github.com/mason369/music-to-midi, then select MusicToMidiCLI.exe in Settings. The release is large and requires supported GPU hardware.')
-            if not names: return
         def work():
             for name in names:
-                for cmd in backends.setup_commands(name): backends.run(cmd,self.log,job=self.job)
+                if name == 'music-to-midi': self.prepare_music_to_midi()
+                else:
+                    for cmd in backends.setup_commands(name): backends.run(cmd,self.log,job=self.job)
         self.task(work,'Installing transcription engines')
     def run_transcription(self):
         try:
@@ -570,10 +587,7 @@ class App(QMainWindow):
             if not models: raise ValueError('Select at least one transcription model.')
         except Exception as exc: QMessageBox.warning(self,'Check your selection',str(exc)); return
         device=getattr(self,'device','cpu')
-        cli=self.music_to_midi_cli
         if any(MODELS[model][0] == 'music-to-midi' for model in models):
-            if not self.backend_available('music-to-midi'):
-                QMessageBox.warning(self,'Music-to-MIDI setup','Select MusicToMidiCLI.exe in Settings first.'); return
             if device not in ('auto', 'cuda'):
                 QMessageBox.warning(self,'Music-to-MIDI device','The Windows portable CLI is CUDA GPU-only. Select auto or cuda in Settings and use supported NVIDIA hardware.'); return
         def work():
@@ -582,6 +596,7 @@ class App(QMainWindow):
                 folder=out/model.replace(' ','_'); folder.mkdir(parents=True,exist_ok=True)
                 try:
                     backend=MODELS[model][0]
+                    cli=self.prepare_music_to_midi() if backend == 'music-to-midi' else ''
                     if backend != 'music-to-midi': self.prepare_backend(backend)
                     self.events.activity.emit('Transcribing with '+model+'...')
                     backends.run(backends.command_for(model,audio,folder/(audio.stem+'.mid'),device, music_to_midi_cli=cli),self.log,job=self.job)

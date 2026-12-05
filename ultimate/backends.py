@@ -111,7 +111,9 @@ def setup_commands(name):
     commands = []
     if not python_for(name).exists():
         commands.append(uv_command() + ["venv", "--python", "3.11", "--relocatable"] + (["--managed-python"] if FROZEN else []) + [str(RUNTIMES / name)])
-    if name == "youtube":
+    if name == "music-to-midi-installer":
+        pass
+    elif name == "youtube":
         commands.append(uv_command() + ["pip", "install", "--python", python, "yt-dlp[default]", "deno", "imageio-ffmpeg"])
     elif name == "transkun":
         # ncls is needed by upstream training/evaluation, not by inference.
@@ -123,6 +125,11 @@ def setup_commands(name):
         packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else []) + (["transformers==4.57.6"] if name == "mt3" else [])
         commands.append(uv_command() + ["pip", "install", "--python", python] + (["--torch-backend", "auto"] if name == "pymss" else []) + packages)
     return commands
+
+def managed_music_to_midi_cli():
+    root = ROOT / 'data' / 'music-to-midi' / 'v1.11.0'
+    cli = root / 'extracted' / 'MusicToMidi-Windows-GPU-App' / 'MusicToMidiCLI.exe'
+    return cli if (root / '.complete').is_file() and cli.is_file() and (cli.parent / '_internal').is_dir() else None
 
 def youtube_update_command():
     return uv_command() + ['pip', 'install', '--python', str(python_for('youtube')),

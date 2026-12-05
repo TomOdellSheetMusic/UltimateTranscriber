@@ -15,8 +15,11 @@ use a Hugging Face login with HF_HOME pointing to this folder's data/huggingface
 The token may be stored in that portable data folder; treat it as private.
 
 Appearance and last-used folders are remembered in data/settings.json.
-Music-to-MIDI YourMT3+ and MIROS require its separately installed Windows GPU
-release; choose MusicToMidiCLI.exe in Settings. See the project README for details.
+Music-to-MIDI YourMT3+ and MIROS are prepared automatically from the upstream
+Windows GPU release. This downloads 26.71 GiB plus extraction space, and needs
+an NVIDIA GPU. Files and partial downloads stay in data/music-to-midi. An existing
+MusicToMidiCLI.exe can optionally be selected in Settings. See Model licenses in
+the app for non-commercial and unclear license terms and links to upstream notices.
 
 For an NVIDIA GPU, open Separate audio, select Set up NVIDIA GPU, wait for the
 CUDA PyTorch download, and check the reported GPU. Set Device to Auto or CUDA in

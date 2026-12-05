@@ -1,0 +1,19 @@
+﻿# Model and project licenses
+
+Model code and model weights can have different terms. This inventory records the sources checked, not a legal clearance for every possible use or a promise that all upstream terms stay unchanged. Follow the terms attached to the exact version and weights you use. Clicking a license prompt cannot grant missing rights, make non-commercial weights commercial, or replace access approval.
+
+| Application choice | Source and weight information |
+| --- | --- |
+| Basic Pitch | [Source: Apache 2.0](https://github.com/spotify/basic-pitch/blob/main/LICENSE). Package weights are bundled; separate weight terms have not been independently confirmed. |
+| Transkun | [Source: MIT](https://github.com/yujia-yan/transkun/blob/main/LICENSE). Package bundles weights; a separate weights license has not been independently confirmed. |
+| MuScriptor small, medium, large | [Source: MIT](https://github.com/muscriptor/muscriptor). The [small](https://huggingface.co/MuScriptor/muscriptor-small), [medium](https://huggingface.co/MuScriptor/muscriptor-medium), and [large](https://huggingface.co/MuScriptor/muscriptor-large) weights are gated and non-commercial (CC BY-NC 4.0); review each model card and access conditions. |
+| MR-MT3 | [MT3-Infer wrapper: MIT](https://github.com/openmirlab/mt3-infer/blob/main/LICENSE); [MR-MT3 checkpoint: MIT](https://huggingface.co/gudgud1014/MR-MT3). |
+| MT3 PyTorch | MT3-Infer wrapper is MIT; its vendored MT3-PyTorch source and checkpoint licensing could not be independently confirmed. Review the upstream sources before relying on usage or redistribution rights. |
+| YourMT3 | MT3-Infer wrapper is MIT; its adapted YourMT3 Space is identified as Apache 2.0 in the [Music-to-MIDI notices](https://github.com/mason369/music-to-midi/blob/master/THIRD_PARTY_NOTICES.md). Check the specific checkpoint and source version for applicable terms. |
+| Music-to-MIDI YourMT3+ and MIROS | [Music-to-MIDI source: MIT](https://github.com/mason369/music-to-midi/blob/master/LICENSE). The [official release](https://github.com/mason369/music-to-midi/releases/tag/v1.11.0) includes many third-party components with different terms. Its [component notices](https://github.com/mason369/music-to-midi/blob/master/THIRD_PARTY_NOTICES.md) identify non-commercial weights and MIROS source and weights with no declared upstream license. The upstream maintainer's distribution decision does not itself grant a license. The entire GPU package is downloaded directly from upstream and may include models beyond the selected workflow. |
+| pymss separation models | [pymss source: MIT](https://github.com/pymss-project/pymss). The pymss catalog does not provide license metadata for its model entries; their individual weight terms have not been verified. Investigate the original publisher of each selected model. The [BS-Roformer-SW model card](https://huggingface.co/lumabeat/bs-roformer-sw/blob/main/README.md) does not declare a license. |
+
+Music-to-MIDI setup downloads approximately 26.71 GiB, needs additional extraction space, and requires Windows and a supported NVIDIA GPU. It uses portable [7-Zip](https://www.7-zip.org/license.txt), whose license file is retained alongside the tools. Downloads are verified against pinned upstream checksums. Cancelling leaves partial downloads for resumption. Hugging Face gated models still require the account and acceptance required by their publisher.
+
+Other distributed components have their own terms, including PySide6 (LGPL/commercial), PyTorch and NVIDIA runtime libraries, yt-dlp and its dependencies, Deno, FFmpeg, and 7-Zip. A future installer or GitHub release needs a complete version-specific third-party notices, license, and source-offer review; this model inventory alone is not a complete distribution compliance audit.
+

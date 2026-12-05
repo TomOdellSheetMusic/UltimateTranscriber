@@ -33,7 +33,7 @@ Choose **Settings > Appearance > Dark** to use dark mode. The choice and the las
 
 ## Music-to-MIDI workflows
 
-[Music-to-MIDI](https://github.com/mason369/music-to-midi) is a separate application which combines multiple models. Its YourMT3+ and MIROS workflows are available in the transcription list through its CLI. Obtain and extract its Windows GPU release, then choose its `MusicToMidiCLI.exe` in Settings. Its current Windows release is very large (roughly 28 GB) and requires compatible NVIDIA CUDA hardware. UltimateTranscriber does not install or embed that application, and its own files and caches remain wherever you put its distribution. Select `auto` or `cuda` as the device for this integration. The external CLI writes results in the selected output folder, in its own job subfolders.
+[Music-to-MIDI](https://github.com/mason369/music-to-midi) is a separate application which combines multiple models. Its YourMT3+ and MIROS workflows automatically download and extract its pinned official Windows GPU release on first use. The download is 26.71 GiB and requires additional extraction space and compatible NVIDIA CUDA hardware. All files remain in the portable data folder, including partial downloads for resuming. You can optionally select an existing `MusicToMidiCLI.exe` in Settings. Select `auto` or `cuda` as the device. The CLI writes results in the selected output folder, in its own job subfolders. The package includes components with non-commercial and unclear license terms; see [MODEL_LICENSES.md](MODEL_LICENSES.md) and upstream notices.
 
 ## Future installer packaging
 
