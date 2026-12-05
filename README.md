@@ -2,9 +2,15 @@
 
 A standalone Qt for Python desktop workspace for separating audio, comparing transcription engines, and cleaning MIDI into editable MusicXML. It does not use Omnizart.
 
-## Run
+## Portable Windows build
 
-Python 3.11 or newer and Git are required. On Windows:
+Use `dist/UltimateTranscriber/UltimateTranscriber.exe` from a writable folder and keep `_internal` beside it. Model engines and weights download into `.runtimes` and `data` in that folder; output defaults to `outputs`. The portable build does not need system Python or Git. See `PORTABLE.txt` in the distribution for access and hardware notes. The folder can be moved; installed Python environments are repaired on startup.
+
+To build from source on Windows, install the requirements and PyInstaller, then run `powershell -ExecutionPolicy Bypass -File build-portable.ps1`. The build script refuses to overwrite a distribution containing user data.
+
+## Run from source
+
+Python 3.11 or newer is required. On Windows:
 
 ```
 python -m pip install -r requirements.txt

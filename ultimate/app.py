@@ -90,7 +90,14 @@ class App(QMainWindow):
         self.events = Events(); self.events.log.connect(self.append_log); self.events.done.connect(self.task_done)
         self.events.failed.connect(self.task_failed); self.events.catalog.connect(self.show_catalog)
         self.busy = False; self.catalog = []; self.catalog_requested = False; self.stem_checks = []; self.notes = []
-        self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs')
+        self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'
+        self.settings_path = backends.ROOT / 'data' / 'settings.json'
+        try:
+            settings = json.loads(self.settings_path.read_text(encoding='utf-8'))
+            self.output_path = settings.get('output_path') or self.output_path
+            self.device = settings.get('device', 'cpu')
+        except (OSError, ValueError, TypeError):
+            pass
         self.setStyleSheet(STYLE)
         root = QWidget(); self.setCentralWidget(root); outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
         sidebar = QFrame(); sidebar.setObjectName('sidebar'); sidebar.setFixedWidth(225)
@@ -198,7 +205,11 @@ class App(QMainWindow):
         device=QComboBox(); device.addItems(['cpu','auto','cuda','mps','xpu']); device.setCurrentText(getattr(self,'device','cpu')); form.addRow('Device',device)
         form.addRow(label('GPU support depends on the installed backend and hardware.','muted',True))
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); form.addRow(buttons)
-        if dialog.exec(): self.output_path=output.text(); self.device=device.currentText()
+        if dialog.exec():
+            self.output_path=output.text(); self.device=device.currentText()
+            self.settings_path.parent.mkdir(parents=True,exist_ok=True)
+            default_output=str(backends.ROOT / 'outputs')
+            self.settings_path.write_text(json.dumps({'output_path': self.output_path if self.output_path != default_output else '', 'device': self.device}, indent=2),encoding='utf-8')
 
     def toggle_activity(self):
         self.logview.setVisible(not self.logview.isVisible()); self.activity_button.setText('Hide activity' if self.logview.isVisible() else 'Show activity')
@@ -270,7 +281,7 @@ class App(QMainWindow):
             if self.stem_checks and not stems: raise ValueError('Select at least one part to save.')
         except Exception as exc: QMessageBox.warning(self,'Check your selection',str(exc)); return
         device=getattr(self,'device','cpu')
-        self.task(lambda:backends.run([str(backends.python_for('pymss')),str(backends.ROOT/'ultimate'/'separate_worker.py'),name,str(audio),str(out),device,*stems],self.log),'Separating audio')
+        self.task(lambda:backends.run([str(backends.python_for('pymss')),str(backends.RESOURCES/'ultimate'/'separate_worker.py'),name,str(audio),str(out),device,*stems],self.log),'Separating audio')
     def selected_models(self): return [name for name,check in self.model_checks.items() if check.isChecked()]
     def install_selected(self):
         names=list(dict.fromkeys(MODELS[m][0] for m in self.selected_models()))

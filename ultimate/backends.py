@@ -4,15 +4,72 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parent.parent
+FROZEN = getattr(sys, "frozen", False)
+ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
+RESOURCES = Path(sys._MEIPASS) if FROZEN else ROOT
 RUNTIMES = ROOT / ".runtimes"
 PACKAGES = {
     "pymss": "pymss",
     "transkun": "transkun",
     "basic-pitch": "basic-pitch",
     "muscriptor": "muscriptor",
-    "mt3": "mt3-infer[torch] @ git+https://github.com/openmirlab/mt3-infer.git",
+    "mt3": "mt3-infer[torch] @ https://github.com/openmirlab/mt3-infer/archive/2ea7d3ebbce9ea7bb65110a779e59ac357f2d7e4.zip",
 }
+
+def configure_portable_environment():
+    """Keep backend downloads and managed interpreters beside the executable."""
+    if not FROZEN:
+        return
+    data = ROOT / "data"
+    paths = {
+        "UV_CACHE_DIR": data / "cache" / "uv",
+        "UV_PYTHON_INSTALL_DIR": data / "python",
+        "XDG_CACHE_HOME": data / "cache",
+        "HF_HOME": data / "huggingface",
+        "HF_HUB_CACHE": data / "huggingface" / "hub",
+        "HF_ASSETS_CACHE": data / "huggingface" / "assets",
+        "MODELSCOPE_CACHE": data / "modelscope",
+        "TORCH_HOME": data / "torch",
+        "TORCHINDUCTOR_CACHE_DIR": data / "cache" / "torchinductor",
+        "TRITON_CACHE_DIR": data / "cache" / "triton",
+        "PYMSS_MODEL_DIR": data / "models" / "pymss",
+        "MT3_CHECKPOINT_DIR": data / "models" / "mt3",
+        "NUMBA_CACHE_DIR": data / "cache" / "numba",
+    }
+    for key, path in paths.items():
+        os.environ[key] = str(path)
+    os.environ["UV_NO_CONFIG"] = "1"
+    os.environ["UV_PYTHON_DOWNLOADS"] = "automatic"
+    os.environ["PYTHONUTF8"] = "1"
+    repair_moved_environments(data / "python")
+
+
+def repair_moved_environments(python_dir):
+    """Point existing virtual environments to their moved managed Python."""
+    for cfg in RUNTIMES.glob("*/pyvenv.cfg"):
+        text = cfg.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if not line.lower().startswith("home ="):
+                continue
+            old_home = Path(line.split("=", 1)[1].strip())
+            candidate = python_dir / old_home.name
+            if not (candidate / "python.exe").exists():
+                # uv's version alias can be a Windows junction to the old folder.
+                pattern = old_home.name.replace("-windows-", ".*-windows-")
+                candidate = next((p for p in python_dir.glob(pattern) if (p / "python.exe").exists()), candidate)
+            if candidate != old_home and (candidate / "python.exe").exists():
+                # Refresh uv's Python trampoline without removing installed packages.
+                subprocess.run(uv_command() + ["venv", "--allow-existing", "--relocatable",
+                               "--python", str(candidate / "python.exe"), str(cfg.parent)],
+                               check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            break
+
+
+def uv_command():
+    return [str(RESOURCES / "uv.exe")] if FROZEN else [sys.executable, "-m", "uv"]
+
 
 def python_for(name):
     return RUNTIMES / name / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -25,9 +82,9 @@ def setup_commands(name):
     python = str(python_for(name))
     commands = []
     if not python_for(name).exists():
-        commands.append([sys.executable, "-m", "uv", "venv", "--python", "3.11", str(RUNTIMES / name)])
+        commands.append(uv_command() + ["venv", "--python", "3.11", "--relocatable"] + (["--managed-python"] if FROZEN else []) + [str(RUNTIMES / name)])
     packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else []) + (["transformers==4.57.6"] if name == "mt3" else [])
-    commands.append([sys.executable, "-m", "uv", "pip", "install", "--python", python, *packages])
+    commands.append(uv_command() + ["pip", "install", "--python", python, *packages])
     return commands
 
 def command_for(model, audio, output, device):

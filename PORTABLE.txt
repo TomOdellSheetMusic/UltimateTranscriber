@@ -1,0 +1,15 @@
+﻿UltimateTranscriber portable edition
+
+Run UltimateTranscriber.exe from this folder. Keep the _internal folder beside it.
+The application creates data, .runtimes and outputs folders alongside the exe.
+Install model engines inside the app; model weights download as needed. Internet and
+several gigabytes of free disk space are required. No system Python is required.
+
+MuScriptor requires Hugging Face model access and authentication. Its weights are
+non-commercial. On Windows, Transkun may require Microsoft C++ Build Tools. GPU
+support depends on your hardware and the PyTorch build installed for each engine.
+Do not put the folder under Program Files: use a writable location.
+
+For MuScriptor authentication, set HF_TOKEN before starting the application, or
+use a Hugging Face login with HF_HOME pointing to this folder's data/huggingface.
+The token may be stored in that portable data folder; treat it as private.
