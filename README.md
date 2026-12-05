@@ -17,7 +17,7 @@ python -m pip install -r requirements.txt
 python -m ultimate
 ```
 
-Install each model engine from the app. Each gets an isolated Python 3.11 environment in `.runtimes`; uv downloads Python when necessary. Installations and model downloads can require several gigabytes and internet access. Select CPU unless you have installed a compatible GPU build of PyTorch in the relevant environment. The default pip PyTorch build may not support your GPU. Consult the engine's installation instructions for your hardware.
+The app prepares each model engine automatically on first use. Each gets an isolated Python 3.11 environment in `.runtimes`; uv downloads Python when necessary. Installations and model downloads can require several gigabytes and internet access. Select a compatible device in Settings. PyTorch GPU support depends on the relevant engine and hardware. Consult the engine's installation instructions for your hardware.
 
 Use Separate audio to browse the pymss catalog, then run a model. Choose listed stems to save, then select the resulting audio file in Transcribe, select one or more engines, and run them for separate outputs. Open a MIDI under Refine score, adjust cleanup settings, preview and edit note cells, then export MIDI or MusicXML. The cleanup operates in beats, assumes a constant export tempo, and does not preserve MIDI controllers, tempo maps, or instrument assignments. Keep your original MIDI.
 
@@ -25,11 +25,11 @@ MuScriptor weights require accepting the model license on Hugging Face and loggi
 
 Output and downloads belong to their respective upstream projects. See [pymss](https://github.com/pymss-project/pymss), [Transkun](https://github.com/yujia-yan/transkun), [Basic Pitch](https://github.com/spotify/basic-pitch), [MuScriptor](https://github.com/muscriptor/muscriptor), and [MT3-Infer](https://github.com/openmirlab/mt3-infer).
 
-On native Windows, Transkun installation currently requires Microsoft C++ Build Tools to compile its ncls dependency. Some catalog entries do not declare their stem names, so their outputs cannot be preselected.
+Transkun uses an inference-only environment that does not require the ncls compiler dependency; FFmpeg is provided inside that environment. Some catalog entries do not declare their stem names, so their outputs cannot be preselected.
 
 ## Appearance and file locations
 
-Choose **Settings ? Appearance ? Dark** to use dark mode. The choice and the last folders used for audio input, MIDI input, MIDI export and MusicXML export are saved independently in `data/settings.json`. The output folder is saved separately.
+Choose **Settings > Appearance > Dark** to use dark mode. The choice and the last folders used for audio input, MIDI input, MIDI export and MusicXML export are saved independently in `data/settings.json`. The output folder is saved separately.
 
 ## Music-to-MIDI workflows
 
@@ -44,3 +44,9 @@ For NVIDIA users, the separation page offers **Set up NVIDIA GPU** and **Check G
 ## Separation models offline
 
 The separation browser has Downloaded and Available lists. It caches the pymss catalog under `data/pymss-catalog.json` and checks for all required local model files on each visit. The first list refresh reads the catalog bundled with your installed pymss engine; it does not require the internet. Use Refresh model lists after updating pymss or changing registered models. Downloaded models run without a model download or network connection; missing model files require a download.
+
+## First-use setup and logs
+
+The application prepares its model runtime and downloads weights automatically when a workflow needs them. Transkun uses a bundled FFmpeg binary and does not need system FFmpeg or Microsoft C++ Build Tools. Internet access and disk space are still needed for the initial downloads; the separate Music-to-MIDI integration has its own distribution and GPU requirements. Model-specific access conditions such as MuScriptor's Hugging Face license acceptance still apply.
+
+The Activity panel shows task milestones and progress. Open detailed log launches an independent, resizable diagnostic window with minimize, maximize and close controls. The log window retains the most recent 20,000 lines for the current session and can be saved to a text file.

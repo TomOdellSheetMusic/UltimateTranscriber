@@ -4,6 +4,7 @@ import os
 import subprocess
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal, QUrl, QTimer
@@ -12,7 +13,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
-    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QTabWidget,
+    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QTabWidget, QDialog,
 )
 from . import backends, score, model_catalog
 
@@ -87,6 +88,7 @@ class Events(QObject):
     catalog = Signal(object)
     progress = Signal(float, float, str)
     gpu_report = Signal(str)
+    activity = Signal(str)
 
 
 def label(text, name=None, wrap=False):
@@ -116,7 +118,8 @@ class App(QMainWindow):
         self.events = Events(); self.events.log.connect(self.append_log); self.events.done.connect(self.task_done)
         self.events.failed.connect(self.task_failed); self.events.catalog.connect(self.show_catalog); self.events.progress.connect(self.update_progress)
         self.events.gpu_report.connect(lambda report: QMessageBox.information(self, 'pymss device check', report))
-        self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
+        self.events.activity.connect(self.add_activity)
+        self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.last_activity_progress = -1; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
         self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}
         self.settings_path = backends.ROOT / 'data' / 'settings.json'
         self.catalog_cache_path = backends.ROOT / 'data' / 'pymss-catalog.json'
@@ -150,9 +153,17 @@ class App(QMainWindow):
         if cached: self.show_catalog(cached, persist=False); self.catalog_requested = True
         activity = QHBoxLayout(); self.status = label('Ready', 'muted'); activity.addWidget(self.status,1)
         self.cancel_button = button('Cancel task', self.cancel_task); self.cancel_button.setEnabled(False); activity.addWidget(self.cancel_button)
-        self.activity_button = button('Show activity', self.toggle_activity); activity.addWidget(self.activity_button); right_layout.addLayout(activity)
+        self.activity_button = button('Hide activity', self.toggle_activity); activity.addWidget(self.activity_button)
+        activity.addWidget(button('Open detailed log', self.open_log)); right_layout.addLayout(activity)
+        self.activity_view = QTextEdit(); self.activity_view.setReadOnly(True); self.activity_view.setMaximumHeight(110)
+        self.activity_view.document().setMaximumBlockCount(300); right_layout.addWidget(self.activity_view)
+        self.log_window = QDialog(self, Qt.WindowType.Window | Qt.WindowType.WindowMinMaxButtonsHint | Qt.WindowType.WindowCloseButtonHint)
+        self.log_window.setWindowTitle('UltimateTranscriber - Detailed log'); self.log_window.resize(900,600)
+        log_layout=QVBoxLayout(self.log_window); log_layout.addWidget(label('Detailed diagnostic log','section'))
+        self.logview=QTextEdit(); self.logview.setReadOnly(True); self.logview.document().setMaximumBlockCount(20000); log_layout.addWidget(self.logview)
+        log_actions=QHBoxLayout(); log_actions.addStretch(); log_actions.addWidget(button('Save log...',self.save_log)); log_layout.addLayout(log_actions)
         self.timer=QTimer(self); self.timer.timeout.connect(self.update_elapsed); self.timer.start(1000)
-        self.logview = QTextEdit(); self.logview.setReadOnly(True); self.logview.setMaximumHeight(150); self.logview.hide(); right_layout.addWidget(self.logview)
+        self.add_activity('Ready. Dependencies and models are prepared automatically when needed.')
         self.navigate(0)
 
     def page(self, eyebrow, title, description):
@@ -164,8 +175,9 @@ class App(QMainWindow):
     def navigate(self, index):
         self.pages.setCurrentIndex(index)
         for i, item in enumerate(self.nav): item.setChecked(i == index)
-        if index == 1 and not self.catalog_requested and backends.executable('pymss','pymss').exists():
-            self.load_catalog()
+        if index == 1 and not self.catalog_requested:
+            if backends.executable('pymss','pymss').exists(): self.load_catalog()
+            elif not self.busy: self.install('pymss')
 
     def build_overview(self):
         layout = self.page('YOUR PROJECT', 'From audio to an editable score', 'Choose a song, then follow the steps that fit your music. You can also start with an existing MIDI file.')
@@ -185,7 +197,7 @@ class App(QMainWindow):
     def build_separation(self):
         layout = self.page('STEP 02 / OPTIONAL', 'Separate your audio', 'Choose a model and the parts you want to keep. Model weights download automatically on first use.')
         frame, box = card(); row=QHBoxLayout(); row.addWidget(label('Find a separation model', 'section')); row.addStretch()
-        row.addWidget(button('Install engine', lambda: self.install('pymss'))); row.addWidget(button('Refresh model lists', self.load_catalog)); box.addLayout(row)
+        row.addWidget(button('Prepare engine', lambda: self.install('pymss'))); row.addWidget(button('Refresh model lists', self.load_catalog)); box.addLayout(row)
         gpu_row=QHBoxLayout(); gpu_row.addWidget(label('NVIDIA GPU: install CUDA support once, then use Auto or CUDA in Settings.', 'muted', True),1)
         gpu_row.addWidget(button('Check GPU', self.check_pymss_gpu)); gpu_row.addWidget(button('Set up NVIDIA GPU', self.setup_pymss_gpu)); box.addLayout(gpu_row)
         self.search = QLineEdit(); self.search.setPlaceholderText('Search by name, instrument or architecture…'); self.search.textChanged.connect(self.filter_catalog); box.addWidget(self.search)
@@ -210,10 +222,10 @@ class App(QMainWindow):
         for index,(name,(backend,description)) in enumerate(MODELS.items()):
             frame, box = card(); check=QCheckBox(name); self.model_checks[name]=check; box.addWidget(check); box.addWidget(label(description,'muted',True))
             state='Available' if self.backend_available(backend) else ('Configure CLI in Settings' if backend == 'music-to-midi' else 'Install before use')
-            self.model_status[name] = label(state,'eyebrow'); box.addWidget(self.model_status[name]); grid.addWidget(frame,index//2,index%2)
+            self.model_status[name] = label(state.replace('Install before use','Prepared automatically on first use'),'eyebrow'); box.addWidget(self.model_status[name]); grid.addWidget(frame,index//2,index%2)
         scroll.setWidget(contents); layout.addWidget(scroll,1)
         row=QHBoxLayout(); row.addWidget(label('MuScriptor requires Hugging Face access; its weights are non-commercial.','muted',True),1)
-        row.addWidget(button('Install selected',self.install_selected)); row.addWidget(button('Transcribe audio',self.run_transcription,True)); layout.addLayout(row)
+        row.addWidget(button('Prepare selected',self.install_selected)); row.addWidget(button('Transcribe audio',self.run_transcription,True)); layout.addLayout(row)
 
     def build_score(self):
         layout = self.page('STEP 04', 'Refine your score', 'Open a MIDI, adjust the cleanup controls, and export a file you can edit in notation software.')
@@ -272,22 +284,46 @@ class App(QMainWindow):
             if self.music_to_midi_cli: self.locations['music_to_midi_cli']=str(Path(self.music_to_midi_cli).parent)
             self.save_preferences()
             self.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
+            self.log_window.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
             self.refresh_model_status()
 
     def toggle_activity(self):
-        self.logview.setVisible(not self.logview.isVisible()); self.activity_button.setText('Hide activity' if self.logview.isVisible() else 'Show activity')
+        self.activity_view.setVisible(not self.activity_view.isVisible())
+        self.activity_button.setText('Hide activity' if self.activity_view.isVisible() else 'Show activity')
+    def add_activity(self, text):
+        self.activity_view.append(f"{datetime.now().strftime('%H:%M:%S')}  {text}")
+    def open_log(self):
+        self.log_window.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
+        self.log_window.show(); self.log_window.raise_(); self.log_window.activateWindow()
+    def save_log(self):
+        path,_=QFileDialog.getSaveFileName(self.log_window,'Save diagnostic log',self.locations.get('log_export',''),'Text files (*.txt)')
+        if path:
+            try:
+                if not Path(path).suffix: path += '.txt'
+                Path(path).write_text(self.logview.toPlainText(),encoding='utf-8'); self.remember_location('log_export',path)
+                self.add_activity('Diagnostic log saved.')
+            except OSError as exc: QMessageBox.warning(self.log_window,'Unable to save log',str(exc))
     def append_log(self, text):
         self.logview.moveCursor(self.logview.textCursor().MoveOperation.End); self.logview.insertPlainText(text); self.logview.ensureCursorVisible()
     def backend_available(self, backend):
         if backend == 'music-to-midi': return bool(self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file())
-        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer'}
-        return backends.executable(backend, commands[backend]).exists()
+        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer','pymss':'pymss'}
+        if not backends.executable(backend, commands[backend]).exists(): return False
+        if backend == 'transkun':
+            site = backends.python_for(backend).parent.parent / ('Lib/site-packages' if os.name == 'nt' else 'lib/python3.11/site-packages')
+            return (site/'imageio_ffmpeg').is_dir() and (site/'torchaudio').is_dir()
+        return True
     def refresh_model_status(self):
         for name,(backend,_) in MODELS.items():
-            self.model_status[name].setText('Available' if self.backend_available(backend) else ('Configure CLI in Settings' if backend == 'music-to-midi' else 'Install before use'))
+            self.model_status[name].setText('Available' if self.backend_available(backend) else ('Configure CLI in Settings' if backend == 'music-to-midi' else 'Prepared automatically on first use'))
     def update_progress(self, done, total, message):
         if not self.busy or not self.job or self.job.cancelled.is_set(): return
         self.progress_label = f'{message}: {min(100, max(0, done / total * 100)):.0f}%' if total > 0 else message
+        if total > 0:
+            milestone = int(min(100, max(0, done / total * 100)) // 20)
+            if milestone > self.last_activity_progress:
+                self.last_activity_progress = milestone; self.add_activity(self.progress_label)
+        elif self.progress_label: self.add_activity(self.progress_label)
         self.update_elapsed()
     def update_elapsed(self):
         if self.busy:
@@ -298,23 +334,25 @@ class App(QMainWindow):
         if self.job and self.busy and not self.job.cancelled.is_set():
             self.cancel_button.setEnabled(False)
             self.progress_label = 'Stopping the process...'
+            self.add_activity('Stopping the current task...')
             self.update_elapsed()
             threading.Thread(target=self.job.cancel, daemon=True).start()
     def task_done(self, message):
-        self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.status.setText(message); self.refresh_model_status()
+        self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.status.setText(message); self.add_activity(message); self.refresh_model_status()
         if message.startswith('Cancelled:') and not self.catalog: self.catalog_requested=False
         if message.startswith('Finished: Downloading '):
             name=message.removeprefix('Finished: Downloading '); self.filter_catalog(); self.select_downloaded_model(name)
         if message == 'Finished: Separating audio':
             name=self.selected_model_name(); self.filter_catalog()
             if name: self.select_downloaded_model(name)
-        if message == 'Finished: Installing pymss': self.load_catalog()
+        if message == 'Finished: Preparing pymss': self.load_catalog()
     def task_failed(self, message):
         self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.catalog_requested = bool(self.catalog); self.status.setText('Something needs attention'); self.append_log('\nERROR: '+message+'\n')
-        self.logview.show(); self.activity_button.setText('Hide activity'); QMessageBox.warning(self,'Unable to finish',message)
+        self.add_activity('Task failed: '+message); QMessageBox.warning(self,'Unable to finish',message+'\n\nOpen the detailed log for diagnostic information.')
     def task(self, action, description):
         if self.busy: QMessageBox.information(self,'Working','Cancel the current task or wait for it to finish.'); return
-        self.busy=True; self.job=backends.Job(); self.started_at=time.monotonic(); self.task_label=description; self.progress_label=''
+        self.busy=True; self.job=backends.Job(); self.started_at=time.monotonic(); self.task_label=description; self.progress_label=''; self.last_activity_progress=-1
+        self.add_activity(description+'...')
         self.cancel_button.setEnabled(True); self.update_elapsed()
         def work():
             try:
@@ -331,38 +369,42 @@ class App(QMainWindow):
         super().closeEvent(event)
     def log(self, text): self.events.log.emit(text)
 
+    def prepare_backend(self, name):
+        if self.backend_available(name): return
+        self.events.activity.emit('Preparing '+name+' for first use. This may take a few minutes...')
+        for cmd in backends.setup_commands(name): backends.run(cmd,self.log,job=self.job)
+        self.events.activity.emit(name+' is ready.')
     def install(self, name):
         def work():
+            self.events.activity.emit('Preparing '+name+'...')
             for cmd in backends.setup_commands(name): backends.run(cmd,self.log,job=self.job)
-        self.task(work,'Installing '+name)
+        self.task(work,'Preparing '+name)
     def check_pymss_gpu(self):
-        if not backends.python_for('pymss').is_file():
-            QMessageBox.information(self, 'Install pymss', 'Install the separation engine first.'); return
         def work():
+            self.prepare_backend('pymss')
             report = self.job.run(backends.gpu_check_command(), self.log, capture=True).strip()
             self.log(report + '\n'); self.events.gpu_report.emit(report)
         self.task(work, 'Checking pymss GPU support')
     def setup_pymss_gpu(self):
-        if not backends.python_for('pymss').is_file():
-            QMessageBox.information(self, 'Install pymss', 'Install the separation engine first.'); return
         def work():
+            self.prepare_backend('pymss')
+            self.events.activity.emit('Downloading NVIDIA GPU support for pymss...')
             backends.run(backends.nvidia_setup_command(), self.log, job=self.job)
             report = self.job.run(backends.gpu_check_command(), self.log, capture=True).strip()
             self.log(report + '\n')
             if 'GPU: not available' in report:
                 raise RuntimeError('CUDA PyTorch was installed, but the GPU is not available. Check the NVIDIA driver.\n\n' + report)
             self.events.gpu_report.emit(report + '\n\nSet the device to Auto or CUDA in Settings.')
-        self.task(work, 'Installing NVIDIA GPU support for pymss')
+        self.task(work, 'Preparing NVIDIA GPU support for pymss')
     def require_audio(self):
         if not self.audio_path or not Path(self.audio_path).is_file(): raise ValueError('Choose an existing audio file first.')
         if not self.output_path.strip(): raise ValueError('Choose an output folder in Settings.')
         out=Path(self.output_path); out.mkdir(parents=True,exist_ok=True); return Path(self.audio_path),out
     def load_catalog(self):
         if self.busy: return
-        if not backends.python_for('pymss').is_file():
-            QMessageBox.information(self, 'Install pymss', 'Install the separation engine first.'); return
         self.catalog_requested = True
         def work():
+            self.prepare_backend('pymss')
             script = ("import json; from pymss.model_registry import list_models, model_root; "
                       "print(json.dumps({'model_root': str(model_root()), "
                       "'models': [e.__dict__ for e in list_models(supported=True, include_user=True)]}, ensure_ascii=False))")
@@ -430,7 +472,10 @@ class App(QMainWindow):
     def download_model(self):
         name=self.selected_model_name()
         if not name: QMessageBox.information(self,'Choose a model','Select a separation model first.'); return
-        self.task(lambda:backends.run([str(backends.executable('pymss','pymss')),'download',name],self.log,job=self.job),'Downloading '+name)
+        def work():
+            self.prepare_backend('pymss')
+            backends.run([str(backends.executable('pymss','pymss')),'download',name],self.log,job=self.job)
+        self.task(work,'Downloading '+name)
     def run_separation(self):
         try:
             audio,out=self.require_audio(); name=self.selected_model_name()
@@ -439,7 +484,11 @@ class App(QMainWindow):
             if self.stem_checks and not stems: raise ValueError('Select at least one part to save.')
         except Exception as exc: QMessageBox.warning(self,'Check your selection',str(exc)); return
         device=getattr(self,'device','cpu')
-        self.task(lambda:backends.run([str(backends.python_for('pymss')),str(backends.RESOURCES/'ultimate'/'separate_worker.py'),name,str(audio),str(out),device,*stems],self.log,job=self.job,progress=self.events.progress.emit),'Separating audio')
+        def work():
+            self.prepare_backend('pymss')
+            backends.run([str(backends.python_for('pymss')),str(backends.RESOURCES/'ultimate'/'separate_worker.py'),name,str(audio),str(out),device,*stems],self.log,job=self.job,progress=self.events.progress.emit)
+            self.events.activity.emit('Stems saved in '+str(out))
+        self.task(work,'Separating audio')
     def selected_models(self): return [name for name,check in self.model_checks.items() if check.isChecked()]
     def install_selected(self):
         names=list(dict.fromkeys(MODELS[m][0] for m in self.selected_models()))
@@ -469,7 +518,12 @@ class App(QMainWindow):
             errors=[]
             for model in models:
                 folder=out/model.replace(' ','_'); folder.mkdir(parents=True,exist_ok=True)
-                try: backends.run(backends.command_for(model,audio,folder/(audio.stem+'.mid'),device, music_to_midi_cli=cli),self.log,job=self.job)
+                try:
+                    backend=MODELS[model][0]
+                    if backend != 'music-to-midi': self.prepare_backend(backend)
+                    self.events.activity.emit('Transcribing with '+model+'...')
+                    backends.run(backends.command_for(model,audio,folder/(audio.stem+'.mid'),device, music_to_midi_cli=cli),self.log,job=self.job)
+                    self.events.activity.emit(model+' result saved in '+str(folder))
                 except backends.JobCancelled: raise
                 except Exception as exc: errors.append(model+': '+str(exc)); self.log(errors[-1]+'\n')
             if errors: raise RuntimeError('\n'.join(errors))

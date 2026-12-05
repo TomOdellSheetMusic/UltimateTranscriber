@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import threading
+from collections import deque
 
 FROZEN = getattr(sys, "frozen", False)
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
@@ -95,8 +96,15 @@ def setup_commands(name):
     commands = []
     if not python_for(name).exists():
         commands.append(uv_command() + ["venv", "--python", "3.11", "--relocatable"] + (["--managed-python"] if FROZEN else []) + [str(RUNTIMES / name)])
-    packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else []) + (["transformers==4.57.6"] if name == "mt3" else [])
-    commands.append(uv_command() + ["pip", "install", "--python", python] + (["--torch-backend", "auto"] if name == "pymss" else []) + packages)
+    if name == "transkun":
+        # ncls is needed by upstream training/evaluation, not by inference.
+        inference_deps = ["torch==2.11.0", "torchaudio==2.11.0", "scipy", "pretty-midi",
+                          "mir-eval", "pydub", "soxr", "moduleconf", "setuptools<81", "imageio-ffmpeg"]
+        commands.append(uv_command() + ["pip", "install", "--python", python, "--torch-backend", "auto", *inference_deps])
+        commands.append(uv_command() + ["pip", "install", "--python", python, "--no-deps", "transkun==2.0.1"])
+    else:
+        packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else []) + (["transformers==4.57.6"] if name == "mt3" else [])
+        commands.append(uv_command() + ["pip", "install", "--python", python] + (["--torch-backend", "auto"] if name == "pymss" else []) + packages)
     return commands
 
 def nvidia_setup_command():
@@ -119,7 +127,7 @@ def command_for(model, audio, output, device, music_to_midi_cli=""):
         backend = {"Music-to-MIDI - YourMT3+": "yourmt3", "Music-to-MIDI - MIROS": "miros"}[model]
         return [music_to_midi_cli, "convert", audio, "--backend", backend, "--output", str(Path(output).parent), "--language", "en_US"]
     if model == "Transkun":
-        return [str(executable("transkun", "transkun")), audio, output, "--device", "cpu" if device == "auto" else device]
+        return [str(python_for("transkun")), str(RESOURCES / "ultimate" / "transkun_worker.py"), audio, output, device]
     if model == "Basic Pitch":
         return [str(executable("basic-pitch", "basic-pitch")), str(Path(output).parent), audio]
     if model.startswith("MuScriptor"):
@@ -172,11 +180,16 @@ class Job:
                 if process.returncode: raise RuntimeError(errors.strip() or f'Command failed with exit code {process.returncode}.')
                 return output
             last_progress = 0.0
+            error_lines = deque(maxlen=12)
             for line in process.stdout:
+                if line.strip() and ("error:" in line.lower() or "failed" in line.lower()):
+                    error_lines.append(line.strip())
                 if line.startswith('UT_PROGRESS|'):
                     parts = line.strip().split('|', 3)
                     if len(parts) == 4 and progress:
-                        try: progress(float(parts[1]), float(parts[2]), parts[3])
+                        try:
+                            progress(float(parts[1]), float(parts[2]), parts[3])
+                            log(f'Progress: {parts[3]} ({parts[1]}/{parts[2]})\n')
                         except ValueError: pass
                     continue
                 if line.startswith('[') and '%' in line:
@@ -186,7 +199,9 @@ class Job:
                 log(line)
             code = process.wait()
             if self.cancelled.is_set(): raise JobCancelled()
-            if code: raise RuntimeError(f'Command failed with exit code {code}. See the activity log above.')
+            if code:
+                detail = (': ' + error_lines[-1][:400]) if error_lines else ''
+                raise RuntimeError(f'Command failed with exit code {code}{detail}. Open the detailed log for more information.')
         finally:
             if process.stdout: process.stdout.close()
             if process.stderr: process.stderr.close()
