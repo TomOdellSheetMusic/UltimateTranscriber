@@ -128,6 +128,7 @@ class App(QMainWindow):
         try:
             settings = json.loads(self.settings_path.read_text(encoding='utf-8'))
             self.output_path = settings.get('output_path') or self.output_path
+            self.audio_path = settings.get('audio_path', '') if isinstance(settings.get('audio_path', ''), str) else ''
             self.device = settings.get('device', 'cpu')
             self.theme = settings.get('theme', 'Light')
             self.music_to_midi_cli = settings.get('music_to_midi_cli', '')
@@ -151,6 +152,8 @@ class App(QMainWindow):
         top.addWidget(self.source_label,1); top.addWidget(button('YouTube link', self.youtube_dialog)); top.addWidget(button('Choose audio', self.choose_audio)); top.addWidget(button('Open output', self.open_output)); top.addWidget(button('Settings', self.show_settings)); right_layout.addLayout(top)
         self.pages = QStackedWidget(); right_layout.addWidget(self.pages,1)
         self.build_overview(); self.build_separation(); self.build_transcription(); self.build_score()
+        if self.audio_path:
+            self.source_label.setText('Audio: '+Path(self.audio_path).name); self.overview_source.setText(self.audio_path)
         cached = model_catalog.load_cache(self.catalog_cache_path)
         if cached: self.show_catalog(cached, persist=False); self.catalog_requested = True
         activity = QHBoxLayout(); self.status = label('Ready', 'muted'); activity.addWidget(self.status,1)
@@ -260,7 +263,7 @@ class App(QMainWindow):
         default_output = str(backends.ROOT / 'outputs')
         data = {'output_path': self.output_path if self.output_path != default_output else '',
                 'device': self.device, 'theme': self.theme, 'locations': self.locations,
-                'music_to_midi_cli': self.music_to_midi_cli}
+                'music_to_midi_cli': self.music_to_midi_cli, 'audio_path': self.audio_path}
         self.settings_path.write_text(json.dumps(data, indent=2), encoding='utf-8')
 
     def remember_location(self, key, path):
@@ -270,10 +273,11 @@ class App(QMainWindow):
     def choose_audio(self):
         path,_=QFileDialog.getOpenFileName(self,'Choose audio',self.locations.get('audio', ''),'Audio files (*.wav *.mp3 *.flac *.ogg *.m4a);;All files (*)')
         if path:
-            self.remember_location('audio', path); self.audio_path=path; self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
+            self.audio_path=path; self.remember_location('audio', path); self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
 
     def use_downloaded_audio(self, path):
         self.audio_path=path; self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
+        self.save_preferences()
         self.add_activity('YouTube audio is selected and ready to use.')
     def youtube_dialog(self):
         dialog=QDialog(self); dialog.setWindowTitle('Import YouTube audio'); form=QFormLayout(dialog)
@@ -479,7 +483,8 @@ class App(QMainWindow):
             self.events.gpu_report.emit(report + '\n\nSet the device to Auto or CUDA in Settings.')
         self.task(work, 'Preparing NVIDIA GPU support for pymss')
     def require_audio(self):
-        if not self.audio_path or not Path(self.audio_path).is_file(): raise ValueError('Choose an existing audio file first.')
+        if not self.audio_path: raise ValueError('Choose an audio file first.')
+        if not Path(self.audio_path).is_file(): raise ValueError('The selected audio file is unavailable. Check that the file and any network share are accessible, or choose another file.\n\n'+self.audio_path)
         if not self.output_path.strip(): raise ValueError('Choose an output folder in Settings.')
         out=Path(self.output_path); out.mkdir(parents=True,exist_ok=True); return Path(self.audio_path),out
     def load_catalog(self):

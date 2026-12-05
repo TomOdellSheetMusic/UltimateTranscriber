@@ -31,6 +31,8 @@ Transkun uses an inference-only environment that does not require the ncls compi
 
 Choose **Settings > Appearance > Dark** to use dark mode. The choice and the last folders used for audio input, MIDI input, MIDI export and MusicXML export are saved independently in `data/settings.json`. The output folder is saved separately.
 
+The selected audio file is remembered across restarts, including an SMB path. If its network share is disconnected, the path stays selected so it can be used after reconnecting; tasks report an error until the file is accessible again.
+
 ## Music-to-MIDI workflows
 
 [Music-to-MIDI](https://github.com/mason369/music-to-midi) is a separate application which combines multiple models. Its YourMT3+ and MIROS workflows automatically download and extract its pinned official Windows GPU release on first use. The download is 26.71 GiB and requires additional extraction space and compatible NVIDIA CUDA hardware. All files remain in the portable data folder, including partial downloads for resuming. You can optionally select an existing `MusicToMidiCLI.exe` in Settings. Select `auto` or `cuda` as the device. The CLI writes results in the selected output folder, in its own job subfolders. The package includes components with non-commercial and unclear license terms; see [MODEL_LICENSES.md](MODEL_LICENSES.md) and upstream notices.

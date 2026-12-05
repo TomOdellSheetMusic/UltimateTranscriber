@@ -31,12 +31,27 @@ class SettingsTests(unittest.TestCase):
             window.close(); restored = App()
             self.assertEqual(restored.theme, 'Dark')
             self.assertEqual(restored.locations['audio'], str(root/'audio'))
+            self.assertEqual(restored.audio_path, str(root/'audio'/'song.wav'))
             self.assertEqual(restored.locations['midi_input'], str(root/'midi-in'))
             self.assertEqual(restored.locations['midi_export'], str(root/'midi-out'))
             self.assertEqual(restored.locations['musicxml_export'], str(root/'xml-out'))
             with patch.object(QFileDialog,'getOpenFileName',return_value=('', '')) as dialog:
                 restored.choose_audio()
                 self.assertEqual(dialog.call_args.args[2], str(root/'audio'))
+            restored.close()
+
+    def test_unavailable_network_audio_is_remembered(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            network_audio = r'\\server\music\song.wav'
+            window = App()
+            with patch.object(QFileDialog, 'getOpenFileName', return_value=(network_audio, '')):
+                window.choose_audio()
+            with self.assertRaisesRegex(ValueError, 'network share'):
+                window.require_audio()
+            window.close()
+            restored = App()
+            self.assertEqual(restored.audio_path, network_audio)
+            self.assertEqual(restored.overview_source.text(), network_audio)
             restored.close()
 
     def test_music_to_midi_cli_arguments(self):
