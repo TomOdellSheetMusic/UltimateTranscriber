@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QTabWidget, QDialog,
 )
-from . import backends, score, model_catalog
+from . import backends, score, model_catalog, youtube
 
 MODELS = {
     "Basic Pitch": ("basic-pitch", "A lightweight starting point for individual instruments."),
@@ -89,6 +89,7 @@ class Events(QObject):
     progress = Signal(float, float, str)
     gpu_report = Signal(str)
     activity = Signal(str)
+    audio_ready = Signal(str)
 
 
 def label(text, name=None, wrap=False):
@@ -119,6 +120,7 @@ class App(QMainWindow):
         self.events.failed.connect(self.task_failed); self.events.catalog.connect(self.show_catalog); self.events.progress.connect(self.update_progress)
         self.events.gpu_report.connect(lambda report: QMessageBox.information(self, 'pymss device check', report))
         self.events.activity.connect(self.add_activity)
+        self.events.audio_ready.connect(self.use_downloaded_audio)
         self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.last_activity_progress = -1; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
         self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}
         self.settings_path = backends.ROOT / 'data' / 'settings.json'
@@ -146,7 +148,7 @@ class App(QMainWindow):
         outer.addWidget(sidebar)
         right = QWidget(); right_layout = QVBoxLayout(right); right_layout.setContentsMargins(32,26,32,20); right_layout.setSpacing(12); outer.addWidget(right,1)
         top = QHBoxLayout(); self.source_label = label('No audio selected', 'muted'); self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        top.addWidget(self.source_label,1); top.addWidget(button('Choose audio', self.choose_audio)); top.addWidget(button('Open output', self.open_output)); top.addWidget(button('Settings', self.show_settings)); right_layout.addLayout(top)
+        top.addWidget(self.source_label,1); top.addWidget(button('YouTube link', self.youtube_dialog)); top.addWidget(button('Choose audio', self.choose_audio)); top.addWidget(button('Open output', self.open_output)); top.addWidget(button('Settings', self.show_settings)); right_layout.addLayout(top)
         self.pages = QStackedWidget(); right_layout.addWidget(self.pages,1)
         self.build_overview(); self.build_separation(); self.build_transcription(); self.build_score()
         cached = model_catalog.load_cache(self.catalog_cache_path)
@@ -166,10 +168,14 @@ class App(QMainWindow):
         self.add_activity('Ready. Dependencies and models are prepared automatically when needed.')
         self.navigate(0)
 
-    def page(self, eyebrow, title, description):
+    def page(self, eyebrow, title, description, scroll=False):
         page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(0,12,0,0); layout.setSpacing(13)
         layout.addWidget(label(eyebrow, 'eyebrow')); layout.addWidget(label(title, 'title')); layout.addWidget(label(description, 'subtitle', True)); layout.addSpacing(8)
-        self.pages.addWidget(page)
+        if scroll:
+            container=QScrollArea(); container.setWidgetResizable(True); container.setFrameShape(QFrame.Shape.NoFrame)
+            page.setMinimumHeight(570); container.setWidget(page); self.pages.addWidget(container)
+        else:
+            self.pages.addWidget(page)
         return layout
 
     def navigate(self, index):
@@ -180,10 +186,10 @@ class App(QMainWindow):
             elif not self.busy: self.install('pymss')
 
     def build_overview(self):
-        layout = self.page('YOUR PROJECT', 'From audio to an editable score', 'Choose a song, then follow the steps that fit your music. You can also start with an existing MIDI file.')
+        layout = self.page('YOUR PROJECT', 'From audio to an editable score', 'Choose a song, then follow the steps that fit your music. You can also start with an existing MIDI file.', scroll=True)
         source, box = card(); box.addWidget(label('1  Choose your audio', 'section'))
         self.overview_source = label('No file selected yet', 'muted'); box.addWidget(self.overview_source)
-        row=QHBoxLayout(); row.addWidget(button('Choose an audio file', self.choose_audio, True)); row.addStretch(); box.addLayout(row); layout.addWidget(source)
+        row=QHBoxLayout(); row.addWidget(button('Choose an audio file', self.choose_audio, True)); row.addWidget(button('Import YouTube link',self.youtube_dialog)); row.addWidget(button('Update YouTube downloader',self.update_youtube)); row.addStretch(); box.addLayout(row); layout.addWidget(source)
         steps = QHBoxLayout()
         for title, description, action, target in [
             ('2  Separate', 'Isolate vocals, drums, bass or other parts before transcription.', 'Explore separation', 1),
@@ -259,6 +265,60 @@ class App(QMainWindow):
         if path:
             self.remember_location('audio', path); self.audio_path=path; self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
 
+    def use_downloaded_audio(self, path):
+        self.audio_path=path; self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
+        self.add_activity('YouTube audio is selected and ready to use.')
+    def youtube_dialog(self):
+        dialog=QDialog(self); dialog.setWindowTitle('Import YouTube audio'); form=QFormLayout(dialog)
+        link=QLineEdit(); link.setPlaceholderText('https://www.youtube.com/watch?v=...'); form.addRow('Video link',link)
+        default_dir=self.locations.get('youtube_output') or str(backends.ROOT/'outputs'/'YouTube')
+        output=QLineEdit(default_dir)
+        def browse():
+            path=QFileDialog.getExistingDirectory(dialog,'YouTube audio folder',output.text())
+            if path: output.setText(path)
+        line=QHBoxLayout(); line.addWidget(output); line.addWidget(button('Browse',browse)); form.addRow('Save audio in',line)
+        form.addRow(label('Downloads one video and saves its audio as WAV. The downloader can be updated separately from the app.','muted',True))
+        from PySide6.QtWidgets import QDialogButtonBox
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        download=buttons.addButton('Download audio',QDialogButtonBox.ButtonRole.AcceptRole); download.setObjectName('primary')
+        buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); form.addRow(buttons)
+        if not dialog.exec(): return
+        try:
+            url=youtube.normalize_video_url(link.text())
+            if not output.text().strip(): raise ValueError('Choose a folder for the audio.')
+            folder=Path(output.text()).expanduser().resolve()
+            folder.mkdir(parents=True,exist_ok=True)
+        except (ValueError,OSError) as exc: QMessageBox.warning(self,'Unable to import',str(exc)); return
+        self.locations['youtube_output']=str(folder); self.save_preferences()
+        self.download_youtube(url,folder)
+    def update_youtube(self):
+        def work():
+            self.prepare_backend('youtube')
+            self.events.activity.emit('Updating yt-dlp and its JavaScript runtime...')
+            backends.run(backends.youtube_update_command(),self.log,job=self.job)
+            version=self.job.run([str(backends.python_for('youtube')),'-m','yt_dlp','--version'],self.log,capture=True).strip()
+            self.events.activity.emit('YouTube downloader version: '+version)
+        self.task(work,'Updating YouTube downloader')
+    def download_youtube(self, url, folder):
+        def work():
+            self.prepare_backend('youtube')
+            self.events.activity.emit('Downloading audio from YouTube...')
+            results=[]
+            cache=backends.ROOT/'data'/'cache'/'youtube-downloads'
+            command=[str(backends.python_for('youtube')),str(backends.RESOURCES/'ultimate'/'youtube_worker.py'),url,str(folder),str(cache)]
+            try:
+                backends.run(command,self.log,job=self.job,progress=self.events.progress.emit,result=results.append)
+            except backends.JobCancelled: raise
+            except Exception as exc:
+                raise RuntimeError(str(exc)+'\n\nIf YouTube has changed, use Update YouTube downloader and try again.') from exc
+            if len(results)!=1 or not isinstance(results[0],dict) or not isinstance(results[0].get('audio'),str):
+                raise RuntimeError('The downloader did not return an audio file. See the detailed log.')
+            path=Path(results[0]['audio']).resolve()
+            if path.parent != folder.resolve() or not path.is_file():
+                raise RuntimeError('The downloader returned an invalid output path.')
+            self.events.activity.emit('Audio saved in '+str(folder))
+            self.events.audio_ready.emit(str(path))
+        self.task(work,'Downloading YouTube audio')
     def open_output(self):
         folder=Path(self.output_path); folder.mkdir(parents=True,exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve())))
@@ -307,11 +367,13 @@ class App(QMainWindow):
         self.logview.moveCursor(self.logview.textCursor().MoveOperation.End); self.logview.insertPlainText(text); self.logview.ensureCursorVisible()
     def backend_available(self, backend):
         if backend == 'music-to-midi': return bool(self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file())
-        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer','pymss':'pymss'}
+        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer','pymss':'pymss','youtube':'yt-dlp'}
         if not backends.executable(backend, commands[backend]).exists(): return False
-        if backend == 'transkun':
+        if backend in ('transkun', 'youtube'):
             site = backends.python_for(backend).parent.parent / ('Lib/site-packages' if os.name == 'nt' else 'lib/python3.11/site-packages')
-            return (site/'imageio_ffmpeg').is_dir() and (site/'torchaudio').is_dir()
+            if backend == 'transkun': return (site/'imageio_ffmpeg').is_dir() and (site/'torchaudio').is_dir()
+            deno = backends.executable('youtube', 'deno')
+            return (site/'imageio_ffmpeg').is_dir() and (site/'yt_dlp_ejs').is_dir() and deno.is_file()
         return True
     def refresh_model_status(self):
         for name,(backend,_) in MODELS.items():

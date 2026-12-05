@@ -50,3 +50,7 @@ The separation browser has Downloaded and Available lists. It caches the pymss c
 The application prepares its model runtime and downloads weights automatically when a workflow needs them. Transkun uses a bundled FFmpeg binary and does not need system FFmpeg or Microsoft C++ Build Tools. Internet access and disk space are still needed for the initial downloads; the separate Music-to-MIDI integration has its own distribution and GPU requirements. Model-specific access conditions such as MuScriptor's Hugging Face license acceptance still apply.
 
 The Activity panel shows task milestones and progress. Open detailed log launches an independent, resizable diagnostic window with minimize, maximize and close controls. The log window retains the most recent 20,000 lines for the current session and can be saved to a text file.
+
+## YouTube links
+
+Use **YouTube link** or **Import YouTube link** to download one video as WAV and select it as the current audio. By default the WAV goes into `outputs/YouTube`; its folder is remembered separately. The app installs yt-dlp, its JavaScript challenge components, Deno and FFmpeg in an isolated runtime on first use. Use **Update YouTube downloader** to update yt-dlp and Deno without updating the app or model runtimes. Downloads need internet; YouTube can change access requirements, and private, age-restricted, region-blocked or rate-limited videos may not work.

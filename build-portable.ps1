@@ -6,7 +6,7 @@ foreach ($dataFolder in @((Join-Path $Destination 'UltimateTranscriber/data'), (
 }
 $uv = python -c "import uv; print(uv.find_uv_bin())"
 if ($LASTEXITCODE -ne 0) { throw 'Install build dependencies with: python -m pip install -r requirements.txt pyinstaller' }
-$arguments = @('--noconfirm', '--distpath', $Destination, '--windowed', '--name', 'UltimateTranscriber', '--collect-data', 'music21', '--add-data', 'ultimate/separate_worker.py;ultimate', '--add-data', 'ultimate/transkun_worker.py;ultimate', '--add-binary', "$uv;.", 'portable_entry.py')
+$arguments = @('--noconfirm', '--distpath', $Destination, '--windowed', '--name', 'UltimateTranscriber', '--collect-data', 'music21', '--add-data', 'ultimate/separate_worker.py;ultimate', '--add-data', 'ultimate/transkun_worker.py;ultimate', '--add-data', 'ultimate/youtube_worker.py;ultimate', '--add-binary', "$uv;.", 'portable_entry.py')
 if ($Clean) { $arguments = @('--clean') + $arguments }
 python -m PyInstaller @arguments
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }

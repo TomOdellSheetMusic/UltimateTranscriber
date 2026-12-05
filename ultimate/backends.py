@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import threading
+import json
 from collections import deque
 
 FROZEN = getattr(sys, "frozen", False)
@@ -25,6 +26,7 @@ PACKAGES = {
     "transkun": "transkun",
     "basic-pitch": "basic-pitch",
     "muscriptor": "muscriptor",
+    "youtube": "yt-dlp[default]",
     "mt3": "mt3-infer[torch] @ https://github.com/openmirlab/mt3-infer/archive/2ea7d3ebbce9ea7bb65110a779e59ac357f2d7e4.zip",
 }
 
@@ -47,6 +49,7 @@ def configure_portable_environment():
         "PYMSS_MODEL_DIR": data / "models" / "pymss",
         "MT3_CHECKPOINT_DIR": data / "models" / "mt3",
         "NUMBA_CACHE_DIR": data / "cache" / "numba",
+        "DENO_DIR": data / "cache" / "deno",
     }
     for key, path in paths.items():
         os.environ[key] = str(path)
@@ -108,7 +111,9 @@ def setup_commands(name):
     commands = []
     if not python_for(name).exists():
         commands.append(uv_command() + ["venv", "--python", "3.11", "--relocatable"] + (["--managed-python"] if FROZEN else []) + [str(RUNTIMES / name)])
-    if name == "transkun":
+    if name == "youtube":
+        commands.append(uv_command() + ["pip", "install", "--python", python, "yt-dlp[default]", "deno", "imageio-ffmpeg"])
+    elif name == "transkun":
         # ncls is needed by upstream training/evaluation, not by inference.
         inference_deps = ["torch==2.11.0", "torchaudio==2.11.0", "scipy", "pretty-midi",
                           "mir-eval", "pydub", "soxr", "moduleconf", "setuptools<81", "imageio-ffmpeg"]
@@ -118,6 +123,11 @@ def setup_commands(name):
         packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else []) + (["transformers==4.57.6"] if name == "mt3" else [])
         commands.append(uv_command() + ["pip", "install", "--python", python] + (["--torch-backend", "auto"] if name == "pymss" else []) + packages)
     return commands
+
+def youtube_update_command():
+    return uv_command() + ['pip', 'install', '--python', str(python_for('youtube')),
+                           '--upgrade', 'yt-dlp[default]', 'deno']
+
 
 def nvidia_setup_command():
     return uv_command() + ['pip', 'install', '--python', str(python_for('pymss')),
@@ -171,7 +181,7 @@ class Job:
             else:
                 process.terminate()
 
-    def run(self, command, log, progress=None, capture=False):
+    def run(self, command, log, progress=None, capture=False, result=None):
         if self.cancelled.is_set():
             raise JobCancelled()
         log('$ ' + subprocess.list2cmdline(command) + '\n')
@@ -196,6 +206,11 @@ class Job:
             for line in process.stdout:
                 if line.strip() and ("error:" in line.lower() or "failed" in line.lower()):
                     error_lines.append(line.strip())
+                if line.startswith('UT_RESULT|'):
+                    if result:
+                        try: result(json.loads(line.removeprefix('UT_RESULT|')))
+                        except (ValueError, TypeError): log('Invalid result from worker.\n')
+                    continue
                 if line.startswith('UT_PROGRESS|'):
                     parts = line.strip().split('|', 3)
                     if len(parts) == 4 and progress:
@@ -221,5 +236,5 @@ class Job:
                 self._process = None
 
 
-def run(command, log, job=None, progress=None):
-    return (job or Job()).run(command, log, progress=progress)
+def run(command, log, job=None, progress=None, result=None):
+    return (job or Job()).run(command, log, progress=progress, result=result)
