@@ -1,0 +1,1 @@
+"""UltimateTranscriber desktop application."""
