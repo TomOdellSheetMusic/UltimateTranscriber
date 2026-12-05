@@ -24,6 +24,8 @@ MODELS = {
     "MR-MT3": ("mt3", "Multi-instrument transcription with MR-MT3."),
     "MT3 PyTorch": ("mt3", "Multi-instrument transcription with MT3 PyTorch."),
     "YourMT3": ("mt3", "Multi-track transcription with YourMT3."),
+    "Music-to-MIDI - YourMT3+": ("music-to-midi", "Use the linked project's YourMT3+ workflow; requires its Windows GPU CLI."),
+    "Music-to-MIDI - MIROS": ("music-to-midi", "Use the linked project's MIROS workflow; requires its Windows GPU CLI."),
 }
 
 STYLE = """
@@ -54,6 +56,25 @@ QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #8da7a0; bor
 QCheckBox::indicator:checked { background: #176f63; border: 1px solid #176f63; image: none; }
 QCheckBox::indicator:hover { border: 1px solid #176f63; }
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width: 0px; border: 0; }
+"""
+
+DARK_STYLE = STYLE + """
+QMainWindow, QWidget { background: #182327; color: #e3eeeb; }
+QFrame#sidebar { background: #10191d; }
+QLabel#title, QLabel#section { color: #eff8f5; }
+QLabel#subtitle, QLabel#muted { color: #a9bfba; }
+QLabel#eyebrow { color: #8acbbc; }
+QFrame#card { background: #233338; border: 1px solid #3c5051; }
+QPushButton { background: #2a3d40; color: #e5f1ee; border: 1px solid #506764; }
+QPushButton:hover { background: #3a5555; }
+QPushButton#primary { background: #278a78; color: white; }
+QPushButton#primary:hover { background: #37a08c; }
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QComboBox QAbstractItemView { background: #1c2b2f; color: #eef7f4; border: 1px solid #4d6561; selection-background-color: #376e62; }
+QTableWidget, QTextEdit { background: #1c2b2f; color: #eef7f4; border: 1px solid #405752; gridline-color: #354845; selection-background-color: #386e62; selection-color: white; }
+QHeaderView::section { background: #293d3d; color: #c1d9d2; }
+QCheckBox::indicator { background: #1c2b2f; border: 1px solid #83a29a; }
+QCheckBox::indicator:checked { background: #4ab39a; border: 1px solid #4ab39a; }
+QScrollArea { border: 0; }
 """
 
 class Events(QObject):
@@ -90,15 +111,18 @@ class App(QMainWindow):
         self.events = Events(); self.events.log.connect(self.append_log); self.events.done.connect(self.task_done)
         self.events.failed.connect(self.task_failed); self.events.catalog.connect(self.show_catalog)
         self.busy = False; self.catalog = []; self.catalog_requested = False; self.stem_checks = []; self.notes = []
-        self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'
+        self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}
         self.settings_path = backends.ROOT / 'data' / 'settings.json'
         try:
             settings = json.loads(self.settings_path.read_text(encoding='utf-8'))
             self.output_path = settings.get('output_path') or self.output_path
             self.device = settings.get('device', 'cpu')
+            self.theme = settings.get('theme', 'Light')
+            self.music_to_midi_cli = settings.get('music_to_midi_cli', '')
+            self.locations = settings.get('locations', {}) if isinstance(settings.get('locations', {}), dict) else {}
         except (OSError, ValueError, TypeError):
             pass
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
         root = QWidget(); self.setCentralWidget(root); outer = QHBoxLayout(root); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
         sidebar = QFrame(); sidebar.setObjectName('sidebar'); sidebar.setFixedWidth(225)
         side = QVBoxLayout(sidebar); side.setContentsMargins(20,28,20,20); side.setSpacing(8)
@@ -167,7 +191,7 @@ class App(QMainWindow):
         self.model_checks = {}; self.model_status = {}
         for index,(name,(backend,description)) in enumerate(MODELS.items()):
             frame, box = card(); check=QCheckBox(name); self.model_checks[name]=check; box.addWidget(check); box.addWidget(label(description,'muted',True))
-            state='Installed' if backends.python_for(backend).exists() and backends.executable(backend, {'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer'}[backend]).exists() else 'Install before use'
+            state='Available' if self.backend_available(backend) else ('Configure CLI in Settings' if backend == 'music-to-midi' else 'Install before use')
             self.model_status[name] = label(state,'eyebrow'); box.addWidget(self.model_status[name]); grid.addWidget(frame,index//2,index%2)
         scroll.setWidget(contents); layout.addWidget(scroll,1)
         row=QHBoxLayout(); row.addWidget(label('MuScriptor requires Hugging Face access; its weights are non-commercial.','muted',True),1)
@@ -188,10 +212,22 @@ class App(QMainWindow):
         self.notes_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch); self.notes_table.verticalHeader().hide(); layout.addWidget(self.notes_table,1)
         layout.addWidget(label('Edit cells after previewing; export uses the edited values. Keep your original MIDI.', 'muted'))
 
+    def save_preferences(self):
+        self.settings_path.parent.mkdir(parents=True,exist_ok=True)
+        default_output = str(backends.ROOT / 'outputs')
+        data = {'output_path': self.output_path if self.output_path != default_output else '',
+                'device': self.device, 'theme': self.theme, 'locations': self.locations,
+                'music_to_midi_cli': self.music_to_midi_cli}
+        self.settings_path.write_text(json.dumps(data, indent=2), encoding='utf-8')
+
+    def remember_location(self, key, path):
+        self.locations[key] = str(Path(path).parent)
+        self.save_preferences()
+
     def choose_audio(self):
-        path,_=QFileDialog.getOpenFileName(self,'Choose audio','','Audio files (*.wav *.mp3 *.flac *.ogg *.m4a);;All files (*)')
+        path,_=QFileDialog.getOpenFileName(self,'Choose audio',self.locations.get('audio', ''),'Audio files (*.wav *.mp3 *.flac *.ogg *.m4a);;All files (*)')
         if path:
-            self.audio_path=path; self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
+            self.remember_location('audio', path); self.audio_path=path; self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
 
     def open_output(self):
         folder=Path(self.output_path); folder.mkdir(parents=True,exist_ok=True)
@@ -203,23 +239,36 @@ class App(QMainWindow):
         output=QLineEdit(self.output_path); pick=button('Browse',lambda: output.setText(QFileDialog.getExistingDirectory(dialog,'Output folder',output.text()) or output.text()))
         line=QHBoxLayout(); line.addWidget(output); line.addWidget(pick); form.addRow('Output folder',line)
         device=QComboBox(); device.addItems(['cpu','auto','cuda','mps','xpu']); device.setCurrentText(getattr(self,'device','cpu')); form.addRow('Device',device)
-        form.addRow(label('GPU support depends on the installed backend and hardware.','muted',True))
+        theme=QComboBox(); theme.addItems(['Light','Dark']); theme.setCurrentText(self.theme); form.addRow('Appearance',theme)
+        cli=QLineEdit(self.music_to_midi_cli); cli.setPlaceholderText('MusicToMidiCLI.exe from the linked project')
+        def browse_cli():
+            path,_=QFileDialog.getOpenFileName(dialog,'Choose MusicToMidiCLI.exe', self.locations.get('music_to_midi_cli',''), 'Executable (*.exe)')
+            if path: cli.setText(path)
+        cli_row=QHBoxLayout(); cli_row.addWidget(cli); cli_row.addWidget(button('Browse',browse_cli)); form.addRow('Music-to-MIDI CLI',cli_row)
+        form.addRow('',button('Get Music-to-MIDI release',lambda: QDesktopServices.openUrl(QUrl('https://github.com/mason369/music-to-midi/releases'))))
+        form.addRow(label('Music-to-MIDI requires its separately installed GPU release. GPU support depends on the backend.','muted',True))
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); form.addRow(buttons)
         if dialog.exec():
-            self.output_path=output.text(); self.device=device.currentText()
-            self.settings_path.parent.mkdir(parents=True,exist_ok=True)
-            default_output=str(backends.ROOT / 'outputs')
-            self.settings_path.write_text(json.dumps({'output_path': self.output_path if self.output_path != default_output else '', 'device': self.device}, indent=2),encoding='utf-8')
+            self.output_path=output.text(); self.device=device.currentText(); self.theme=theme.currentText()
+            self.music_to_midi_cli=cli.text().strip()
+            if self.music_to_midi_cli: self.locations['music_to_midi_cli']=str(Path(self.music_to_midi_cli).parent)
+            self.save_preferences()
+            self.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
+            self.refresh_model_status()
 
     def toggle_activity(self):
         self.logview.setVisible(not self.logview.isVisible()); self.activity_button.setText('Hide activity' if self.logview.isVisible() else 'Show activity')
     def append_log(self, text):
         self.logview.moveCursor(self.logview.textCursor().MoveOperation.End); self.logview.insertPlainText(text); self.logview.ensureCursorVisible()
-    def task_done(self, message):
-        self.busy=False; self.status.setText(message)
+    def backend_available(self, backend):
+        if backend == 'music-to-midi': return bool(self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file())
         commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer'}
+        return backends.executable(backend, commands[backend]).exists()
+    def refresh_model_status(self):
         for name,(backend,_) in MODELS.items():
-            self.model_status[name].setText('Installed' if backends.executable(backend,commands[backend]).exists() else 'Install before use')
+            self.model_status[name].setText('Available' if self.backend_available(backend) else ('Configure CLI in Settings' if backend == 'music-to-midi' else 'Install before use'))
+    def task_done(self, message):
+        self.busy=False; self.status.setText(message); self.refresh_model_status()
     def task_failed(self, message):
         self.busy=False; self.catalog_requested = bool(self.catalog); self.status.setText('Something needs attention'); self.append_log('\nERROR: '+message+'\n')
         self.logview.show(); self.activity_button.setText('Hide activity'); QMessageBox.warning(self,'Unable to finish',message)
@@ -286,6 +335,11 @@ class App(QMainWindow):
     def install_selected(self):
         names=list(dict.fromkeys(MODELS[m][0] for m in self.selected_models()))
         if not names: QMessageBox.information(self,'Choose models','Select at least one transcription model.'); return
+        if 'music-to-midi' in names:
+            names.remove('music-to-midi')
+            if not self.backend_available('music-to-midi'):
+                QMessageBox.information(self,'Music-to-MIDI setup','Download the Windows GPU release from github.com/mason369/music-to-midi, then select MusicToMidiCLI.exe in Settings. The release is large and requires supported GPU hardware.')
+            if not names: return
         def work():
             for name in names:
                 for cmd in backends.setup_commands(name): backends.run(cmd,self.log)
@@ -296,18 +350,24 @@ class App(QMainWindow):
             if not models: raise ValueError('Select at least one transcription model.')
         except Exception as exc: QMessageBox.warning(self,'Check your selection',str(exc)); return
         device=getattr(self,'device','cpu')
+        cli=self.music_to_midi_cli
+        if any(MODELS[model][0] == 'music-to-midi' for model in models):
+            if not self.backend_available('music-to-midi'):
+                QMessageBox.warning(self,'Music-to-MIDI setup','Select MusicToMidiCLI.exe in Settings first.'); return
+            if device not in ('auto', 'cuda'):
+                QMessageBox.warning(self,'Music-to-MIDI device','The Windows portable CLI is CUDA GPU-only. Select auto or cuda in Settings and use supported NVIDIA hardware.'); return
         def work():
             errors=[]
             for model in models:
                 folder=out/model.replace(' ','_'); folder.mkdir(parents=True,exist_ok=True)
-                try: backends.run(backends.command_for(model,audio,folder/(audio.stem+'.mid'),device),self.log)
+                try: backends.run(backends.command_for(model,audio,folder/(audio.stem+'.mid'),device, music_to_midi_cli=cli),self.log)
                 except Exception as exc: errors.append(model+': '+str(exc)); self.log(errors[-1]+'\n')
             if errors: raise RuntimeError('\n'.join(errors))
         self.task(work,'Transcribing audio')
     def open_midi(self):
-        path,_=QFileDialog.getOpenFileName(self,'Open MIDI','','MIDI files (*.mid *.midi)')
+        path,_=QFileDialog.getOpenFileName(self,'Open MIDI',self.locations.get('midi_input',''),'MIDI files (*.mid *.midi)')
         if path:
-            try: self.notes=score.read_midi(path); self.midi_label.setText(path); self.preview()
+            try: self.notes=score.read_midi(path); self.remember_location('midi_input', path); self.midi_label.setText(path); self.preview()
             except Exception as exc: QMessageBox.warning(self,'Unable to open MIDI',str(exc))
     def preview(self):
         try:
@@ -327,8 +387,9 @@ class App(QMainWindow):
                 if not (0<=n.pitch<=127 and n.start>=0 and n.duration>0 and 1<=n.velocity<=127 and n.track>=0): raise ValueError(f'Check the values in row {row+1}.')
                 notes.append(n)
             if not notes: raise ValueError('Open a MIDI and preview the cleanup first.')
-            path,_=QFileDialog.getSaveFileName(self,'Export score','','MusicXML (*.musicxml)' if xml else 'MIDI (*.mid)')
+            key='musicxml_export' if xml else 'midi_export'
+            path,_=QFileDialog.getSaveFileName(self,'Export score',self.locations.get(key,''),'MusicXML (*.musicxml)' if xml else 'MIDI (*.mid)')
             if path:
                 if not Path(path).suffix: path += '.musicxml' if xml else '.mid'
-                (score.save_musicxml if xml else score.save_midi)(notes,path,self.settings['bpm'].value()); self.status.setText('Saved '+path)
+                (score.save_musicxml if xml else score.save_midi)(notes,path,self.settings['bpm'].value()); self.remember_location(key,path); self.status.setText('Saved '+path)
         except Exception as exc: QMessageBox.warning(self,'Unable to export',str(exc))

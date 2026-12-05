@@ -1,4 +1,4 @@
-﻿UltimateTranscriber portable edition
+UltimateTranscriber portable edition
 
 Run UltimateTranscriber.exe from this folder. Keep the _internal folder beside it.
 The application creates data, .runtimes and outputs folders alongside the exe.
@@ -13,3 +13,7 @@ Do not put the folder under Program Files: use a writable location.
 For MuScriptor authentication, set HF_TOKEN before starting the application, or
 use a Hugging Face login with HF_HOME pointing to this folder's data/huggingface.
 The token may be stored in that portable data folder; treat it as private.
+
+Appearance and last-used folders are remembered in data/settings.json.
+Music-to-MIDI YourMT3+ and MIROS require its separately installed Windows GPU
+release; choose MusicToMidiCLI.exe in Settings. See the project README for details.

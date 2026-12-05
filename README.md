@@ -26,3 +26,11 @@ MuScriptor weights require accepting the model license on Hugging Face and loggi
 Output and downloads belong to their respective upstream projects. See [pymss](https://github.com/pymss-project/pymss), [Transkun](https://github.com/yujia-yan/transkun), [Basic Pitch](https://github.com/spotify/basic-pitch), [MuScriptor](https://github.com/muscriptor/muscriptor), and [MT3-Infer](https://github.com/openmirlab/mt3-infer).
 
 On native Windows, Transkun installation currently requires Microsoft C++ Build Tools to compile its ncls dependency. Some catalog entries do not declare their stem names, so their outputs cannot be preselected.
+
+## Appearance and file locations
+
+Choose **Settings ? Appearance ? Dark** to use dark mode. The choice and the last folders used for audio input, MIDI input, MIDI export and MusicXML export are saved independently in `data/settings.json`. The output folder is saved separately.
+
+## Music-to-MIDI workflows
+
+[Music-to-MIDI](https://github.com/mason369/music-to-midi) is a separate application which combines multiple models. Its YourMT3+ and MIROS workflows are available in the transcription list through its CLI. Obtain and extract its Windows GPU release, then choose its `MusicToMidiCLI.exe` in Settings. Its current Windows release is very large (roughly 28 GB) and requires compatible NVIDIA CUDA hardware. UltimateTranscriber does not install or embed that application, and its own files and caches remain wherever you put its distribution. Select `auto` or `cuda` as the device for this integration. The external CLI writes results in the selected output folder, in its own job subfolders.

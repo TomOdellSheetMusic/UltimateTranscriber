@@ -87,8 +87,13 @@ def setup_commands(name):
     commands.append(uv_command() + ["pip", "install", "--python", python, *packages])
     return commands
 
-def command_for(model, audio, output, device):
+def command_for(model, audio, output, device, music_to_midi_cli=""):
     audio, output = str(audio), str(output)
+    if model.startswith("Music-to-MIDI - "):
+        if not music_to_midi_cli:
+            raise ValueError("Configure MusicToMidiCLI.exe in Settings first.")
+        backend = {"Music-to-MIDI - YourMT3+": "yourmt3", "Music-to-MIDI - MIROS": "miros"}[model]
+        return [music_to_midi_cli, "convert", audio, "--backend", backend, "--output", str(Path(output).parent), "--language", "en_US"]
     if model == "Transkun":
         return [str(executable("transkun", "transkun")), audio, output, "--device", "cpu" if device == "auto" else device]
     if model == "Basic Pitch":
