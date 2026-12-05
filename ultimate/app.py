@@ -305,6 +305,9 @@ class App(QMainWindow):
         if message.startswith('Cancelled:') and not self.catalog: self.catalog_requested=False
         if message.startswith('Finished: Downloading '):
             name=message.removeprefix('Finished: Downloading '); self.filter_catalog(); self.select_downloaded_model(name)
+        if message == 'Finished: Separating audio':
+            name=self.selected_model_name(); self.filter_catalog()
+            if name: self.select_downloaded_model(name)
         if message == 'Finished: Installing pymss': self.load_catalog()
     def task_failed(self, message):
         self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.catalog_requested = bool(self.catalog); self.status.setText('Something needs attention'); self.append_log('\nERROR: '+message+'\n')
