@@ -51,6 +51,7 @@ with tempfile.TemporaryDirectory(prefix='youtube-', dir=cache_dir) as work:
         'format':'bestaudio/best', 'noplaylist':True, 'outtmpl':str(work/'source.%(ext)s'),
         'logger':Log(), 'progress_hooks':[progress], 'quiet':True,
         'js_runtimes':{'deno':{'path':deno.find_deno_bin()}},
+        'ffmpeg_location':imageio_ffmpeg.get_ffmpeg_exe(),
         'cachedir':str(cache_dir/'yt-dlp'),
     }
     print('Opening link and downloading audio...', flush=True)
