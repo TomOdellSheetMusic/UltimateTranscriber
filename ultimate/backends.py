@@ -26,7 +26,7 @@ def setup_commands(name):
     commands = []
     if not python_for(name).exists():
         commands.append([sys.executable, "-m", "uv", "venv", "--python", "3.11", str(RUNTIMES / name)])
-    packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else [])
+    packages = [PACKAGES[name]] + (["numpy<2", "setuptools<81"] if name == "basic-pitch" else []) + (["transformers==4.57.6"] if name == "mt3" else [])
     commands.append([sys.executable, "-m", "uv", "pip", "install", "--python", python, *packages])
     return commands
 
