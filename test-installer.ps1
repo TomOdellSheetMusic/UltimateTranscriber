@@ -21,6 +21,9 @@ try {
     $result = Join-Path $userData 'UltimateTranscriber/data/self-test/result.json'
     if (-not (Test-Path $result)) { throw 'The installed app did not write to the per-user data folder.' }
     if (-not (Get-Content $result -Raw | ConvertFrom-Json).beat_worker) { throw 'The installed app is missing the beat-alignment worker.' }
+    if (-not (Get-Content $result -Raw | ConvertFrom-Json).svsep_worker) { throw 'The installed app is missing the neural hand-assignment worker.' }
+    if (-not (Get-Content $result -Raw | ConvertFrom-Json).pdf_worker) { throw 'The installed app is missing the PDF renderer worker.' }
+    if ((Get-Content $result -Raw | ConvertFrom-Json).xml_pitches -lt 3) { throw 'The installed app did not export all self-test score notes.' }
     if ($env:GITHUB_SHA -and (Get-Content $result -Raw | ConvertFrom-Json).build_commit -ne $env:GITHUB_SHA) { throw 'Installed build metadata does not match the GitHub commit.' }
     $process = Start-Process -FilePath $installerPath -ArgumentList $args -WindowStyle Hidden -Wait -PassThru
     if ($process.ExitCode -ne 0 -or -not (Test-Path $result)) { throw 'Upgrade failed or removed user data.' }

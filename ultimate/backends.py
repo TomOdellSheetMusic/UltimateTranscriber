@@ -28,6 +28,8 @@ PACKAGES = {
     "muscriptor": "muscriptor",
     "youtube": "yt-dlp[default]",
     "beat-this": "beat-this==1.1.0",
+    "piano-svsep": "piano-svsep @ https://github.com/CPJKU/piano_svsep/archive/1462e7c28d7adaae033150883a7cb00238ee364a.zip",
+    "score-pdf": "verovio==6.4.1",
     "mt3": "mt3-infer[torch] @ https://github.com/openmirlab/mt3-infer/archive/2ea7d3ebbce9ea7bb65110a779e59ac357f2d7e4.zip",
 }
 
@@ -117,6 +119,12 @@ def setup_commands(name):
         pass
     elif name == "youtube":
         commands.append(uv_command() + ["pip", "install", "--python", python, "yt-dlp[default]", "deno", "imageio-ffmpeg"])
+    elif name == "score-pdf":
+        commands.append(uv_command() + ['pip','install','--python',python,'verovio==6.4.1','svglib==2.5.0','reportlab==5.1.3'])
+    elif name == "piano-svsep":
+        commands.append(uv_command() + ['pip','install','--python',python,'--torch-backend','cpu','torch==2.8.0','torch-geometric==2.8.0','partitura==1.8.0','torchmetrics==1.9.0','scipy','scikit-learn==1.6.0','pytorch-lightning==2.6.6','verovio==4.2.1','joblib','gitpython','tqdm','numpy','setuptools','pandas==2.2.3'])
+        commands.append(uv_command() + ['pip','install','--python',python,'--find-links','https://data.pyg.org/whl/torch-2.8.0+cpu.html','torch-scatter==2.1.2+pt28cpu'])
+        commands.append(uv_command() + ['pip','install','--python',python,'--no-deps','--no-build-isolation',PACKAGES[name]])
     elif name == "beat-this":
         commands.append(uv_command() + ['pip', 'install', '--python', python, '--torch-backend', transkun_torch_backend(), 'beat-this==1.1.0', 'torch==2.11.0', 'torchaudio==2.11.0', 'soundfile', 'imageio-ffmpeg'])
     elif name == "transkun":

@@ -3,7 +3,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import mido
-from ultimate.score import Note, align_to_audio, clean, midi_timing, read_midi, save_midi, save_musicxml
+from ultimate.score import Note, align_to_audio, fallback_audio_grid, clean, midi_timing, read_midi, save_midi, save_musicxml
 
 class ScoreTests(unittest.TestCase):
     def test_round_trip_and_cleanup(self):
@@ -55,10 +55,39 @@ class ScoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'irregular'):
             align_to_audio(notes,[(0,500000)],[0,.5,1,.9],[],4,0)
 
+    def test_uncertain_beats_can_use_explicitly_flagged_constant_grid(self):
+        grid=fallback_audio_grid([0,.5,1,1.3,1.8],[],[(0,500000)],4,4)
+        self.assertIn('uncertain',grid['warning'])
+        aligned,_,meter=align_to_audio([Note(60,0,1,80)],[(0,500000)],grid['beats'],grid['downbeats'],grid['meter_override'])
+        self.assertEqual(len(aligned),1)
+        self.assertEqual(meter,(4,4))
+
     def test_empty_export_does_not_replace_existing_file(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'score.musicxml'; path.write_text('existing')
             with self.assertRaisesRegex(ValueError,'no notes'): save_musicxml([],path)
             self.assertEqual(path.read_text(),'existing')
+
+    def test_overlapping_notes_use_importable_voice_numbers(self):
+        notes=[Note(60,0,2,80), Note(64,0,2,90), Note(67,1,2,100)]
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'overlap.musicxml'; save_musicxml(notes,path,title='Overlap')
+            tree=ET.parse(path)
+            self.assertGreaterEqual(len(tree.findall('.//note/pitch')),len(notes))
+            voices=[v.text for v in tree.findall('.//part//voice')]
+            self.assertTrue(voices)
+            self.assertNotIn('0',voices)
+            self.assertTrue(all(int(v)>0 for v in voices))
+            self.assertTrue(tree.findall('.//note/chord'))
+
+    def test_reads_notes_whose_channel_events_span_tracks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'split-events.mid'; midi=mido.MidiFile(ticks_per_beat=480)
+            first=mido.MidiTrack(); second=mido.MidiTrack(); midi.tracks.extend([first,second])
+            first.append(mido.Message('note_on',channel=2,note=60,velocity=75,time=0))
+            second.append(mido.Message('note_off',channel=2,note=60,velocity=0,time=480)); midi.save(path)
+            notes=read_midi(path)
+            self.assertEqual(len(notes),1)
+            self.assertEqual((notes[0].pitch,notes[0].duration,notes[0].track,notes[0].channel),(60,1,0,2))
 
 if __name__ == '__main__': unittest.main()
