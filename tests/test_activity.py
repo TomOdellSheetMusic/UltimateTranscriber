@@ -98,4 +98,21 @@ class ActivityTests(unittest.TestCase):
             self.assertTrue((Path(folder)/'Transkun').is_dir())
             w.close()
 
+    def test_completed_transcription_selects_new_midi_for_cleanup(self):
+        import tempfile
+        from ultimate import score
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends,'ROOT',Path(folder)):
+            audio=Path(folder)/'song.wav'; audio.write_bytes(b'audio')
+            w=App(); w.audio_path=str(audio); w.output_path=folder; w.model_checks['Transkun'].setChecked(True)
+            def produce(command,*args,**kwargs):
+                score.save_midi([score.Note(60,0,1,80)],Path(folder)/'Transkun'/'song.mid')
+            with patch.object(w,'prepare_backend'), patch.object(backends,'run',side_effect=produce):
+                w.run_transcription(); deadline=time.monotonic()+5
+                while w.busy and time.monotonic()<deadline:
+                    self.application.processEvents(); time.sleep(.02)
+                self.application.processEvents()
+            self.assertEqual(w.midi_path,str(Path(folder)/'Transkun'/'song.mid'))
+            self.assertEqual(w.notes_table.rowCount(),1)
+            w.close()
+
 if __name__ == '__main__': unittest.main()
