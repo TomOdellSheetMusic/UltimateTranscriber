@@ -376,6 +376,7 @@ class App(QMainWindow):
         self.simplify_hands_check=QCheckBox('Simplify hand reach (may remove notes)'); form.addRow(self.simplify_hands_check)
         self.keep_tempos_check=QCheckBox('Preserve MIDI performance tempo changes'); self.keep_tempos_check.setChecked(True); self.keep_tempos_check.toggled.connect(self.update_tempo_control); form.addRow(self.keep_tempos_check)
         form.addRow(button('Estimate constant tempo from note attacks',self.estimate_score_tempo))
+        self.xml_tempos_check=QCheckBox('Keep performance tempo changes in MusicXML playback'); self.xml_tempos_check.setChecked(True); form.addRow(self.xml_tempos_check)
         self.show_tempos_check=QCheckBox('Show performance tempo changes in the score'); form.addRow(self.show_tempos_check)
         self.freely_check=QCheckBox('Mark the score “Freely”'); form.addRow(self.freely_check)
         self.pedal_marks_check=QCheckBox('Show sustain-pedal markings in MusicXML'); form.addRow(self.pedal_marks_check)
@@ -975,7 +976,7 @@ class App(QMainWindow):
         selected=self.key_picker.currentText()
         return self.midi_key if selected=='From MIDI' else (cleanup.estimate_key(notes) if selected=='Auto estimate' else (None if selected=='None' else selected))
     def write_score_xml(self, notes, path):
-        score.save_musicxml(notes,path,self.settings['bpm'].value(),title=self.score_title.text(),tempo_map=self.preview_tempos,meter=self.preview_meter,
+        score.save_musicxml(notes,path,self.settings['bpm'].value(),title=self.score_title.text(),tempo_map=self.preview_tempos if self.xml_tempos_check.isChecked() else None,meter=self.preview_meter,
                             key_signature=self.selected_score_key(notes),freely=self.freely_check.isChecked(),
                             pedal_events=self.preview_events if self.pedal_marks_check.isChecked() else None,
                             hide_performance_tempos=not self.show_tempos_check.isChecked(),piano_hands=self.hands_assigned,track_instruments=self.preview_instruments)

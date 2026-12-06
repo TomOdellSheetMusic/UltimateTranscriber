@@ -124,9 +124,11 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual([x.program for x in messages if x.type=='program_change'],[3])
             self.assertEqual(score.read_midi(target)[0].channel,2)
             xml=Path(folder)/'output.musicxml'
+            window.xml_tempos_check.setChecked(False)
             with patch.object(QFileDialog,'getSaveFileName',return_value=(str(xml),'')): window.export(True)
-            instrument=ET.parse(xml).findtext('.//midi-instrument/midi-program')
+            document=ET.parse(xml); instrument=document.findtext('.//midi-instrument/midi-program')
             self.assertEqual(instrument,'4')
+            self.assertEqual(len(document.findall('.//sound[@tempo]')),1)
             window.close()
 
     def test_alignment_preview_and_clear_restore_tempo(self):
