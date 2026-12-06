@@ -16,9 +16,9 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
-    QTableWidgetItem, QTextEdit, QTextBrowser, QVBoxLayout, QWidget, QTabWidget, QDialog,
+    QTableWidgetItem, QTextEdit, QTextBrowser, QVBoxLayout, QWidget, QTabWidget, QDialog, QInputDialog,
 )
-from . import backends, score, cleanup, model_catalog, youtube, updates
+from . import backends, score, cleanup, model_catalog, youtube, updates, sheet_library
 
 MODELS = {
     "Basic Pitch": ("basic-pitch", "A lightweight starting point for individual instruments."),
@@ -159,7 +159,7 @@ class App(QMainWindow):
         side = QVBoxLayout(sidebar); side.setContentsMargins(20,28,20,20); side.setSpacing(8)
         side.addWidget(label('ULTIMATE', 'brand')); side.addWidget(label('TRANSCRIBER', 'sidebarHint')); side.addSpacing(38)
         self.nav = []
-        for index, text in enumerate(['Overview', 'Separate audio', 'Transcribe', 'Refine score']):
+        for index, text in enumerate(['Overview', 'Separate audio', 'Transcribe', 'Refine score', 'Organize sheets']):
             nav = QPushButton(f'{index + 1:02}   {text}'); nav.setObjectName('nav'); nav.setCheckable(True)
             nav.clicked.connect(lambda checked=False, i=index: self.navigate(i)); side.addWidget(nav); self.nav.append(nav)
         side.addStretch(); side.addWidget(label('YOUR WORKSPACE', 'sidebarHint'))
@@ -169,7 +169,7 @@ class App(QMainWindow):
         top = QHBoxLayout(); self.source_label = label('No audio selected', 'muted'); self.source_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         top.addWidget(self.source_label,1); top.addWidget(button('YouTube link', self.youtube_dialog)); top.addWidget(button('Choose audio', self.choose_audio)); top.addWidget(button('Open output', self.open_output)); top.addWidget(button('Updates', self.show_updates)); top.addWidget(button('Settings', self.show_settings)); right_layout.addLayout(top)
         self.pages = QStackedWidget(); right_layout.addWidget(self.pages,1)
-        self.build_overview(); self.build_separation(); self.build_transcription(); self.build_score()
+        self.build_overview(); self.build_separation(); self.build_transcription(); self.build_score(); self.build_sheet_library()
         if self.audio_path:
             self.source_label.setText('Audio: '+Path(self.audio_path).name); self.overview_source.setText(self.audio_path)
         cached = model_catalog.load_cache(self.catalog_cache_path)
@@ -273,6 +273,54 @@ class App(QMainWindow):
         if index == 1 and not self.catalog_requested:
             if backends.executable('pymss','pymss').exists(): self.load_catalog()
             elif not self.busy: self.install('pymss')
+
+    def build_sheet_library(self):
+        layout = self.page('SHEET MUSIC', 'Organize your sheets', 'Create a verified library copy and inspect page margins and possible duplicates. Originals stay in place.')
+        frame, box = card()
+        box.addWidget(label('Source folder', 'section'))
+        self.sheet_source = QLineEdit(); self.sheet_source.setReadOnly(True)
+        row = QHBoxLayout(); row.addWidget(self.sheet_source, 1); row.addWidget(button('Choose folder', self.choose_sheet_source)); box.addLayout(row)
+        box.addWidget(label('The new library preserves folder names and file contents. The report flags possible issues for review. Suitable PNG scans with marks near an edge also get a separate padded copy. Notation is not interpreted.', 'muted', True))
+        self.sheet_reflow = QCheckBox('Create MuseScore layout candidates by removing forced system breaks (review required)'); box.addWidget(self.sheet_reflow)
+        box.addWidget(button('Create library and report', self.create_sheet_library, True))
+        box.addWidget(button('Engrave a MusicXML score to PDF', self.engrave_existing_score))
+        layout.addWidget(frame); layout.addStretch()
+
+    def engrave_existing_score(self):
+        source, _ = QFileDialog.getOpenFileName(self, 'Choose a MusicXML score', '', 'MusicXML (*.musicxml *.xml)')
+        if not source: return
+        destination, _ = QFileDialog.getSaveFileName(self, 'Save engraved PDF', str(Path(source).with_suffix('.pdf')), 'PDF (*.pdf)')
+        if not destination: return
+        if not Path(destination).suffix: destination += '.pdf'
+        def work():
+            self.prepare_backend('score-pdf')
+            backends.run([str(backends.python_for('score-pdf')), str(backends.RESOURCES/'ultimate'/'browser_engrave_worker.py'), source, destination], self.log, job=self.job, progress=self.events.progress.emit)
+        self.task(work, 'Engraving sheet music')
+
+    def choose_sheet_source(self):
+        folder = QFileDialog.getExistingDirectory(self, 'Choose sheet music folder')
+        if folder: self.sheet_source.setText(folder)
+
+    def create_sheet_library(self):
+        source = self.sheet_source.text()
+        if not source:
+            QMessageBox.warning(self, 'Choose a folder', 'Choose the folder containing your sheet music first.'); return
+        parent = QFileDialog.getExistingDirectory(self, 'Choose where to create the new library')
+        if not parent: return
+        name, accepted = QInputDialog.getText(self, 'New library', 'Name for the new library folder:', text='Sheet Music Library')
+        if not accepted: return
+        if not name or Path(name).name != name or name in ('.', '..'):
+            QMessageBox.warning(self, 'Invalid name', 'Enter a single folder name.'); return
+        destination = Path(parent) / name
+        reflow = self.sheet_reflow.isChecked()
+        def work():
+            try:
+                report = sheet_library.organize(source, destination, lambda: self.job.cancelled.is_set(), reflow=reflow)
+            except InterruptedError:
+                raise backends.JobCancelled()
+            self.log(f"Library created: {destination}\n{len(report['files'])} files. Open report.md for findings.\n")
+            self.events.activity.emit(f"Library created: {destination}. Open report.md for findings.")
+        self.task(work, 'Organizing sheet music')
 
     def build_overview(self):
         layout = self.page('YOUR PROJECT', 'From audio to an editable score', 'Choose a song, then follow the steps that fit your music. You can also start with an existing MIDI file.', scroll=True)
@@ -381,7 +429,7 @@ class App(QMainWindow):
         self.freely_check=QCheckBox('Mark the score “Freely”'); form.addRow(self.freely_check)
         self.pedal_marks_check=QCheckBox('Show sustain-pedal markings in MusicXML'); form.addRow(self.pedal_marks_check)
         self.key_picker=QComboBox(); self.key_picker.addItems(['From MIDI','Auto estimate','None','C','G','D','A','E','B','F#','C#','F','Bb','Eb','Ab','Db','Gb','Cb','Am','Em','Bm','F#m','C#m','G#m','D#m','A#m','Dm','Gm','Cm','Fm','Bbm','Ebm','Abm']); form.addRow('Score key',self.key_picker)
-        self.pdf_picker=QComboBox(); self.pdf_picker.addItems(['Automatic renderer','MuseScore 4']); form.addRow('PDF renderer',self.pdf_picker)
+        self.pdf_picker=QComboBox(); self.pdf_picker.addItems(['Automatic renderer (Chrome or Edge)','MuseScore 4']); form.addRow('PDF renderer',self.pdf_picker)
         form.addRow(label('The automatic PDF renderer downloads its own dependencies on first use. MuseScore is optional.','muted',True))
         form.addRow(label('These options are estimates. Preview and review changes; the original MIDI is preserved.','muted',True))
         tools_row=QHBoxLayout(); tools_row.addWidget(button('Save note review',self.save_note_review)); tools_row.addWidget(button('Compare MIDI',self.compare_midi)); tools_row.addWidget(button('Export PDF',self.export_pdf)); form.addRow(tools_row)
@@ -1042,7 +1090,7 @@ class App(QMainWindow):
                         backends.run([executable,'-o',path,str(xml)],self.log,job=self.job)
                     else:
                         self.prepare_backend('score-pdf')
-                        backends.run([str(backends.python_for('score-pdf')),str(backends.RESOURCES/'ultimate'/'pdf_worker.py'),str(xml),path],self.log,job=self.job,progress=self.events.progress.emit)
+                        backends.run([str(backends.python_for('score-pdf')),str(backends.RESOURCES/'ultimate'/'browser_engrave_worker.py'),str(xml),path],self.log,job=self.job,progress=self.events.progress.emit)
                     if not Path(path).is_file() or not Path(path).stat().st_size: raise RuntimeError('MuseScore did not create a PDF.')
                 finally: xml.unlink(missing_ok=True)
             self.cleanup_window.close(); self.task(work,'Exporting PDF')
