@@ -37,6 +37,9 @@ Name: "{autodesktop}\UltimateTranscriber"; Filename: "{app}\UltimateTranscriber.
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
+[Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\_internal\ultimate\launch-from-shell.ps1"" ""{app}\UltimateTranscriber.exe"""; Description: "Start UltimateTranscriber"; Flags: postinstall nowait skipifsilent runhidden
+
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var AppPath, DataPath: String;
