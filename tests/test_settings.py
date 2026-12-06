@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtWidgets import QApplication, QFileDialog
@@ -58,5 +59,36 @@ class SettingsTests(unittest.TestCase):
         command=backends.command_for('Music-to-MIDI - MIROS','song.wav',Path('out')/'song.mid','cuda',music_to_midi_cli='MusicToMidiCLI.exe')
         self.assertEqual(command[:5], ['MusicToMidiCLI.exe','convert','song.wav','--backend','miros'])
         self.assertIn('--output',command)
+
+    def test_score_export_contains_low_velocity_notes_and_title(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            root=Path(folder); source=root/'My piece.mid'; target=root/'cleaned.musicxml'
+            score.save_midi([score.Note(60,0,.05,12)], source, bpm=90)
+            window=App()
+            with patch.object(QFileDialog,'getOpenFileName',return_value=(str(source),'')):
+                window.open_midi()
+            self.assertEqual(window.notes_table.rowCount(),1)
+            self.assertEqual(window.settings['bpm'].value(),90)
+            with patch.object(QFileDialog,'getSaveFileName',return_value=(str(target),'')):
+                window.export(True)
+            tree=ET.parse(target)
+            self.assertEqual(tree.findtext('.//movement-title'),'My piece')
+            self.assertTrue(tree.findall('.//note/pitch'))
+            window.close()
+
+    def test_alignment_preview_and_clear_restore_tempo(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            root=Path(folder); source=root/'piece.mid'; audio=root/'piece.wav'
+            score.save_midi([score.Note(60,2,1,80)],source,bpm=120); audio.write_bytes(b'audio')
+            window=App(); window.audio_path=str(audio)
+            with patch.object(QFileDialog,'getOpenFileName',return_value=(str(source),'')): window.open_midi()
+            window.apply_alignment({'audio':str(audio),'midi':str(source),'data':{'beats':[0,.6,1.2,1.8,2.4,3,3.6,4.2,4.8], 'downbeats':[0,2.4,4.8]}})
+            self.assertFalse(window.settings['bpm'].isEnabled())
+            self.assertEqual(window.settings['bpm'].value(),100)
+            self.assertEqual(window.notes_table.rowCount(),1)
+            window.clear_alignment()
+            self.assertTrue(window.settings['bpm'].isEnabled())
+            self.assertEqual(window.settings['bpm'].value(),120)
+            window.close()
 
 if __name__ == '__main__': unittest.main()

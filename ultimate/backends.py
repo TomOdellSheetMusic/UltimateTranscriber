@@ -27,6 +27,7 @@ PACKAGES = {
     "basic-pitch": "basic-pitch",
     "muscriptor": "muscriptor",
     "youtube": "yt-dlp[default]",
+    "beat-this": "beat-this==1.1.0",
     "mt3": "mt3-infer[torch] @ https://github.com/openmirlab/mt3-infer/archive/2ea7d3ebbce9ea7bb65110a779e59ac357f2d7e4.zip",
 }
 
@@ -116,6 +117,8 @@ def setup_commands(name):
         pass
     elif name == "youtube":
         commands.append(uv_command() + ["pip", "install", "--python", python, "yt-dlp[default]", "deno", "imageio-ffmpeg"])
+    elif name == "beat-this":
+        commands.append(uv_command() + ['pip', 'install', '--python', python, '--torch-backend', transkun_torch_backend(), 'beat-this==1.1.0', 'torch==2.11.0', 'torchaudio==2.11.0', 'soundfile', 'imageio-ffmpeg'])
     elif name == "transkun":
         # ncls is needed by upstream training/evaluation, not by inference.
         inference_deps = ["torch==2.11.0", "torchaudio==2.11.0", "scipy", "pretty-midi",

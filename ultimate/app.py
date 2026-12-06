@@ -6,6 +6,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+import mido
 
 from PySide6.QtCore import QObject, Qt, Signal, QUrl, QTimer, QProcess
 from PySide6.QtGui import QDesktopServices
@@ -90,6 +91,7 @@ class Events(QObject):
     gpu_report = Signal(str)
     activity = Signal(str)
     audio_ready = Signal(str)
+    alignment_ready = Signal(object)
     update_status = Signal(str)
     update_ready = Signal(str, str)
 
@@ -123,12 +125,14 @@ class App(QMainWindow):
         self.events.gpu_report.connect(lambda report: QMessageBox.information(self, 'pymss device check', report))
         self.events.activity.connect(self.add_activity)
         self.events.audio_ready.connect(self.use_downloaded_audio)
+        self.events.alignment_ready.connect(self.apply_alignment)
         self.events.update_status.connect(self.update_status_changed)
         self.events.update_ready.connect(self.update_downloaded)
         self.update_cancel = threading.Event(); self.update_running = False; self.update_path = ''; self.update_digest = ''
         self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.last_activity_progress = -1; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
         self.task_log = []; self.last_error = ''
         self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}
+        self.midi_path = ''; self.midi_tempos = [(0.0,500000)]; self.midi_meter = (4,4); self.alignment = None; self.alignment_dirty = False; self.pre_alignment_bpm = 120; self.preview_tempos = None; self.preview_meter = (4,4)
         self.settings_path = backends.ROOT / 'data' / 'settings.json'
         self.catalog_cache_path = backends.ROOT / 'data' / 'pymss-catalog.json'
         try:
@@ -317,12 +321,18 @@ class App(QMainWindow):
         layout = self.page('STEP 04', 'Refine your score', 'Open a MIDI, adjust the cleanup controls, and export a file you can edit in notation software.')
         frame, box=card(); row=QHBoxLayout(); self.midi_label=label('No MIDI selected','muted'); row.addWidget(self.midi_label,1); row.addWidget(button('Open MIDI',self.open_midi)); box.addLayout(row)
         form=QGridLayout(); self.settings={}
-        controls=[('Minimum note length', 'minimum', 0.1, 0, 16, 2),('Minimum velocity','velocity',20,0,127,0),('Timing grid (beats)','grid',0.25,0,16,2),('Quantize strength','strength',1,0,1,2),('Hand split (MIDI pitch)','split',60,0,127,0),('Maximum voices (0 = all)','poly',0,0,128,0),('Export tempo (BPM)','bpm',120,1,400,0)]
+        controls=[('Minimum note length', 'minimum', 0, 0, 16, 2),('Minimum velocity','velocity',0,0,127,0),('Timing grid (beats)','grid',0.25,0,16,2),('Quantize strength','strength',1,0,1,2),('Hand split (MIDI pitch)','split',60,0,127,0),('Maximum voices (0 = all)','poly',0,0,128,0),('Export tempo (BPM)','bpm',120,1,400,0)]
         for index,(title,key,value,minimum,maximum,decimals) in enumerate(controls):
             spin=QDoubleSpinBox() if decimals else QSpinBox(); spin.setRange(minimum,maximum); spin.setValue(value)
             if decimals: spin.setDecimals(decimals); spin.setSingleStep(.05)
             self.settings[key]=spin; form.addWidget(label(title,'muted'),(index//4)*2,index%4); form.addWidget(spin,(index//4)*2+1,index%4)
         box.addLayout(form); self.split_check=QCheckBox('Assign piano hands using the split pitch'); box.addWidget(self.split_check)
+        title_row=QHBoxLayout(); title_row.addWidget(label('Score title','muted')); self.score_title=QLineEdit(); self.score_title.setPlaceholderText('Uses the MIDI filename'); title_row.addWidget(self.score_title,1); box.addLayout(title_row)
+        align_row=QHBoxLayout(); self.alignment_meter=QComboBox(); self.alignment_meter.addItems(['Auto meter','4/4','3/4']); align_row.addWidget(self.alignment_meter)
+        self.alignment_downbeat=QDoubleSpinBox(); self.alignment_downbeat.setRange(-1,36000); self.alignment_downbeat.setSpecialValueText('Auto downbeat'); self.alignment_downbeat.setValue(-1); self.alignment_downbeat.setSuffix(' s'); self.alignment_downbeat.setDecimals(2); self.alignment_downbeat.setToolTip('Optional time in seconds of a known downbeat in the selected audio.'); align_row.addWidget(self.alignment_downbeat)
+        self.alignment_meter.currentIndexChanged.connect(self.alignment_settings_changed); self.alignment_downbeat.valueChanged.connect(self.alignment_settings_changed)
+        align_row.addWidget(button('Align bars to selected audio',self.align_bars)); align_row.addWidget(button('Clear alignment',self.clear_alignment)); align_row.addStretch(); box.addLayout(align_row)
+        self.alignment_label=label('Bar alignment is off. Select the matching original audio and a MIDI to detect beats and downbeats.','muted',True); box.addWidget(self.alignment_label)
         row=QHBoxLayout(); row.addWidget(button('Preview cleanup',self.preview)); row.addStretch(); row.addWidget(button('Export MIDI',lambda:self.export(False))); row.addWidget(button('Export MusicXML',lambda:self.export(True),True)); box.addLayout(row); layout.addWidget(frame)
         self.notes_table=QTableWidget(0,5); self.notes_table.setHorizontalHeaderLabels(['Pitch','Start (beats)','Length (beats)','Velocity','Part'])
         self.notes_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch); self.notes_table.verticalHeader().hide(); layout.addWidget(self.notes_table,1)
@@ -343,9 +353,11 @@ class App(QMainWindow):
     def choose_audio(self):
         path,_=QFileDialog.getOpenFileName(self,'Choose audio',self.locations.get('audio', ''),'Audio files (*.wav *.mp3 *.flac *.ogg *.m4a);;All files (*)')
         if path:
+            if path != self.audio_path and self.alignment: self.clear_alignment()
             self.audio_path=path; self.remember_location('audio', path); self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
 
     def use_downloaded_audio(self, path):
+        if path != self.audio_path and self.alignment: self.clear_alignment()
         self.audio_path=path; self.source_label.setText('Audio: '+Path(path).name); self.overview_source.setText(path)
         self.save_preferences()
         self.add_activity('YouTube audio is selected and ready to use.')
@@ -452,7 +464,7 @@ class App(QMainWindow):
         self.logview.moveCursor(self.logview.textCursor().MoveOperation.End); self.logview.insertPlainText(text); self.logview.ensureCursorVisible()
     def backend_available(self, backend):
         if backend == 'music-to-midi': return bool((self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file()) or backends.managed_music_to_midi_cli())
-        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer','pymss':'pymss','youtube':'yt-dlp'}
+        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer','pymss':'pymss','youtube':'yt-dlp','beat-this':'beat_this'}
         if not backends.executable(backend, commands[backend]).exists(): return False
         if backend in ('transkun', 'youtube'):
             site = backends.python_for(backend).parent.parent / ('Lib/site-packages' if os.name == 'nt' else 'lib/python3.11/site-packages')
@@ -693,19 +705,78 @@ class App(QMainWindow):
     def open_midi(self):
         path,_=QFileDialog.getOpenFileName(self,'Open MIDI',self.locations.get('midi_input',''),'MIDI files (*.mid *.midi)')
         if path:
-            try: self.notes=score.read_midi(path); self.remember_location('midi_input', path); self.midi_label.setText(path); self.preview()
+            try:
+                notes=score.read_midi(path); tempos,meter=score.midi_timing(path)
+                if not notes: raise ValueError('This MIDI file contains no readable notes.')
+                self.notes=notes; self.midi_path=path; self.midi_tempos=tempos; self.midi_meter=meter; self.alignment=None; self.alignment_dirty=False; self.preview_tempos=None; self.preview_meter=meter
+                self.settings['bpm'].setEnabled(True); self.settings['bpm'].setValue(round(mido.tempo2bpm(tempos[0][1])))
+                self.score_title.setText(Path(path).stem); self.alignment_label.setText('Bar alignment is off. Select matching audio to detect beats and downbeats.')
+                self.remember_location('midi_input', path); self.midi_label.setText(path); self.preview()
             except Exception as exc: QMessageBox.warning(self,'Unable to open MIDI',str(exc))
+    def align_bars(self):
+        if not self.midi_path or not self.notes: QMessageBox.warning(self,'Bar alignment','Open the MIDI you want to align first.'); return
+        if not self.audio_path or not Path(self.audio_path).is_file(): QMessageBox.warning(self,'Bar alignment','Select the matching audio file first.'); return
+        audio=self.audio_path; midi_path=self.midi_path; device=self.device
+        notes=list(self.notes); tempos=list(self.midi_tempos)
+        meter={'Auto meter':None,'4/4':4,'3/4':3}[self.alignment_meter.currentText()]
+        downbeat=None if self.alignment_downbeat.value() < 0 else self.alignment_downbeat.value()
+        def work():
+            self.prepare_backend('beat-this')
+            result=[]; self.events.activity.emit('Detecting audio beats and downbeats...')
+            model=backends.ROOT/'data'/'models'/'beat-this'/'final0.ckpt'
+            backends.run([str(backends.python_for('beat-this')),str(backends.RESOURCES/'ultimate'/'beat_worker.py'),audio,str(model),device],self.log,job=self.job,progress=self.events.progress.emit,result=result.append)
+            if len(result)!=1 or not isinstance(result[0],dict): raise ValueError('Beat detection returned no usable result.')
+            data=result[0]; score.align_to_audio(notes,tempos,data.get('beats',[]),data.get('downbeats',[]),meter,downbeat)
+            self.events.alignment_ready.emit({'audio':audio,'midi':midi_path,'data':result[0]})
+        self.task(work,'Aligning bars to audio')
+    def apply_alignment(self, result):
+        if result['audio'] != self.audio_path or result['midi'] != self.midi_path:
+            self.add_activity('The audio or MIDI changed; detected beats were not applied.'); return
+        try:
+            data=result['data']; meter={'Auto meter':None,'4/4':4,'3/4':3}[self.alignment_meter.currentText()]
+            downbeat=None if self.alignment_downbeat.value() < 0 else self.alignment_downbeat.value()
+            _,tempos,signature=score.align_to_audio(self.notes,self.midi_tempos,data['beats'],data['downbeats'],meter,downbeat)
+            if not self.alignment: self.pre_alignment_bpm=self.settings['bpm'].value()
+            self.alignment=data; self.alignment_dirty=False; self.preview_tempos=tempos; self.preview_meter=signature
+            self.settings['bpm'].setValue(round(mido.tempo2bpm(tempos[0][1]))); self.settings['bpm'].setEnabled(False)
+            self.alignment_label.setText(f'Aligned to audio: {signature[0]}/4; playback follows detected tempo changes. Review the bar lines and notes.')
+            self.preview()
+        except (ValueError, KeyError, TypeError) as exc:
+            self.alignment=None; self.settings['bpm'].setEnabled(True)
+            self.alignment_label.setText('Alignment could not be applied: '+str(exc))
+            self.add_activity('Alignment needs attention: '+str(exc))
+    def clear_alignment(self):
+        was_aligned=bool(self.alignment)
+        self.alignment=None; self.alignment_dirty=False; self.preview_tempos=None; self.preview_meter=self.midi_meter
+        self.settings['bpm'].setEnabled(True)
+        if was_aligned: self.settings['bpm'].setValue(self.pre_alignment_bpm)
+        self.alignment_label.setText('Bar alignment is off. Select matching audio to detect beats and downbeats.')
+        if self.notes: self.preview()
+    def alignment_settings_changed(self, *_):
+        if self.alignment:
+            self.alignment_dirty=True
+            self.alignment_label.setText('Alignment settings changed. Preview cleanup again before exporting.')
     def preview(self):
         try:
             s=self.settings
-            notes=score.clean(self.notes,s['minimum'].value(),s['velocity'].value(),s['grid'].value(),s['strength'].value(),s['split'].value() if self.split_check.isChecked() else None,s['poly'].value())
+            base=self.notes
+            if self.alignment:
+                meter={'Auto meter':None,'4/4':4,'3/4':3}[self.alignment_meter.currentText()]
+                downbeat=None if self.alignment_downbeat.value() < 0 else self.alignment_downbeat.value()
+                base,self.preview_tempos,self.preview_meter=score.align_to_audio(base,self.midi_tempos,self.alignment['beats'],self.alignment['downbeats'],meter,downbeat)
+                self.settings['bpm'].setValue(round(mido.tempo2bpm(self.preview_tempos[0][1])))
+                self.alignment_label.setText(f'Aligned to audio: {self.preview_meter[0]}/4; playback follows detected tempo changes. Review the bar lines and notes.')
+            else: self.preview_tempos=None; self.preview_meter=self.midi_meter
+            notes=score.clean(base,s['minimum'].value(),s['velocity'].value(),s['grid'].value(),s['strength'].value(),s['split'].value() if self.split_check.isChecked() else None,s['poly'].value())
+            self.alignment_dirty=False
             self.notes_table.setRowCount(len(notes))
             for row,n in enumerate(notes):
                 for col,value in enumerate((n.pitch,round(n.start,4),round(n.duration,4),n.velocity,n.track)): self.notes_table.setItem(row,col,QTableWidgetItem(str(value)))
-            self.status.setText(f'{len(notes)} notes in preview')
+            self.status.setText(f'{len(notes)} notes in preview' if notes else 'No notes in preview. Check the cleanup filters or open a MIDI containing notes.')
         except Exception as exc: QMessageBox.warning(self,'Unable to preview',str(exc))
     def export(self, xml):
         try:
+            if self.alignment_dirty: raise ValueError('Preview cleanup again to apply the changed bar alignment settings before exporting.')
             notes=[]
             for row in range(self.notes_table.rowCount()):
                 values=[self.notes_table.item(row,col).text() for col in range(5)]
@@ -717,5 +788,7 @@ class App(QMainWindow):
             path,_=QFileDialog.getSaveFileName(self,'Export score',self.locations.get(key,''),'MusicXML (*.musicxml)' if xml else 'MIDI (*.mid)')
             if path:
                 if not Path(path).suffix: path += '.musicxml' if xml else '.mid'
-                (score.save_musicxml if xml else score.save_midi)(notes,path,self.settings['bpm'].value()); self.remember_location(key,path); self.status.setText('Saved '+path)
+                if xml: score.save_musicxml(notes,path,self.settings['bpm'].value(),title=self.score_title.text(),tempo_map=self.preview_tempos,meter=self.preview_meter)
+                else: score.save_midi(notes,path,self.settings['bpm'].value(),tempo_map=self.preview_tempos,meter=self.preview_meter)
+                self.remember_location(key,path); self.status.setText('Saved '+path)
         except Exception as exc: QMessageBox.warning(self,'Unable to export',str(exc))
