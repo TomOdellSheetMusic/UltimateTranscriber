@@ -121,7 +121,10 @@ def shorten_pedal(notes, events, tempos, vocal_tracks, clarify=False):
 
 
 def assign_hands(notes, prefer_right=False, move_left_chords=False, preferences=None):
-    """Estimate hands by pitch, held notes, and practical simultaneous reach."""
+    """Estimate hands, using context unless legacy preference options are selected."""
+    if not prefer_right and not move_left_chords:
+        from .piano_layout import assign_hands_contextual
+        return sorted(assign_hands_contextual(notes, preferences), key=lambda n:(n.start,n.pitch))
     groups=defaultdict(list)
     if preferences is not None and len(preferences)!=len(notes): raise ValueError('Hand predictions do not match the notes.')
     for i,n in enumerate(notes): groups[n.start].append((n,preferences[i] if preferences is not None else None))
@@ -212,6 +215,8 @@ def review(notes, tempos, meter=(4,4)):
         active[n.track].append(n); held=[x.pitch for x in active[n.track]]
         if len(set(held))>5 or max(held)-min(held)>12:
             warnings.append(f'Bar {int(n.start / (meter[0]*4/meter[1]))+1}: hand span or simultaneous notes need review')
+    from .piano_layout import review_hand_jumps
+    warnings.extend(review_hand_jumps(notes))
     return list(dict.fromkeys(warnings))
 
 

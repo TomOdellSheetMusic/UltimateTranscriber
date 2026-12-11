@@ -176,7 +176,71 @@ def save_midi(notes, path, bpm=120, tempo_map=None, meter=(4,4), expression_even
     midi.save(path)
 
 
-def save_musicxml(notes, path, bpm=120, title=None, tempo_map=None, meter=(4,4), key_signature=None, freely=False, pedal_events=None, hide_performance_tempos=False, piano_hands=False, track_instruments=None):
+def trim_empty_leading_bars(notes, events, tempo_map, meter):
+    """Shift complete empty opening bars, preserving relative event timing.
+
+    Earlier controller events are moved to time zero in their original order
+    so that their state is established before the first note. Playback starts
+    earlier; the input objects are not modified.
+    """
+    if not notes: return list(notes), list(events), tempo_map, 0.0
+    bar_length = meter[0] * 4 / meter[1]
+    if not math.isfinite(bar_length) or bar_length <= 0: raise ValueError('Invalid meter.')
+    shift=math.floor(min(n.start for n in notes)/bar_length)*bar_length
+    if not shift: return list(notes), list(events), tempo_map, 0.0
+    shifted=[replace(n,start=n.start-shift) for n in notes]
+    controls=[(max(0.0,position-shift),msg) for position,msg in events]
+    mapped=tempo_map
+    if tempo_map:
+        ordered=sorted(tempo_map); active=ordered[0][1]
+        for position,tempo in ordered:
+            if position<=shift: active=tempo
+            else: break
+        mapped=[(0.0,active)]+[(position-shift,tempo) for position,tempo in ordered if position>shift]
+    return shifted, controls, mapped, shift
+
+
+def save_constant_tempo_copy(source, destination, bpm=None):
+    """Write a MIDI copy with one tempo while preserving all other events and ticks.
+
+    This changes playback timing and is intended as an explicitly selected
+    notation-import alternative; preserve the performance-tempo original.
+    """
+    if Path(source).resolve() == Path(destination).resolve(): raise ValueError('Choose a different destination to preserve the original MIDI.')
+    midi = mido.MidiFile(source)
+    if midi.type == 2: raise ValueError('Asynchronous type-2 MIDI files are not supported.')
+    if not midi.tracks: raise ValueError('The MIDI has no tracks.')
+    tempos = [msg.tempo for track in midi.tracks for msg in track if msg.type == 'set_tempo']
+    if bpm is None:
+        tempo = round(statistics.median(tempos)) if tempos else 500000
+    else:
+        if not math.isfinite(float(bpm)) or not 1 <= float(bpm) <= 1000:
+            raise ValueError('Tempo must be between 1 and 1000 BPM.')
+        tempo = mido.bpm2tempo(float(bpm))
+    output = mido.MidiFile(type=midi.type, ticks_per_beat=midi.ticks_per_beat)
+    for index, track in enumerate(midi.tracks):
+        new = mido.MidiTrack(); output.tracks.append(new)
+        if index == 0: new.append(mido.MetaMessage('set_tempo', tempo=tempo, time=0))
+        elapsed = 0
+        for msg in track:
+            elapsed += msg.time
+            if msg.type == 'set_tempo': continue
+            new.append(msg.copy(time=elapsed)); elapsed = 0
+        if elapsed:
+            if new and new[-1].type == 'end_of_track': new[-1].time += elapsed
+            else: new.append(mido.MetaMessage('end_of_track', time=elapsed))
+    destination = Path(destination)
+    with tempfile.NamedTemporaryFile(suffix='.mid', dir=destination.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        output.save(temporary)
+        mido.MidiFile(temporary)
+        os.replace(temporary, destination)
+    finally: temporary.unlink(missing_ok=True)
+    return tempo
+
+
+def save_musicxml(notes, path, bpm=120, title=None, tempo_map=None, meter=(4,4), key_signature=None, freely=False, pedal_events=None, hide_performance_tempos=False, piano_hands=False, track_instruments=None, clarify_meter=True):
     from music21 import stream, note, chord, tempo, instrument, metadata, expressions, key, layout, meter as music_meter
     from .cleanup import pedal_intervals
     if not notes: raise ValueError('The score has no notes to export.')
@@ -210,7 +274,21 @@ def save_musicxml(notes, path, bpm=120, title=None, tempo_map=None, meter=(4,4),
                 item.volume.velocity = n.velocity
                 items.append(item)
             notation=items[0] if len(items) == 1 else chord.Chord(items, quarterLength=duration)
-            part.insert(start,notation); created.append((start,duration,{n.channel for n in group},notation))
+            # In 4/4, reveal the half-bar when an attack within the first
+            # half continues across beat three. Bar-line attacks and long
+            # notes starting there are left to the notation engine.
+            measure_start = math.floor(start / 4) * 4
+            half = measure_start + 2
+            if (clarify_meter and meter == (4,4) and start > measure_start + 1e-8
+                    and start < half - 1e-8 and start + duration > half + 1e-8
+                    and not any(other_start < start + duration - 1e-8 and other_start + other_duration > start + 1e-8
+                                for other_start,other_duration in groups if (other_start,other_duration) != (start,duration))):
+                left, right = notation.splitAtQuarterLength(half - start)
+                part.insert(start,left); part.insert(half,right)
+                created.append((start,half-start,{n.channel for n in group},left))
+                created.append((half,start+duration-half,{n.channel for n in group},right))
+            else:
+                part.insert(start,notation); created.append((start,duration,{n.channel for n in group},notation))
         for channel,intervals in pedal_intervals(pedal_events or []).items():
             for down,up in intervals:
                 affected=sorted((entry for entry in created if channel in entry[2] and down<=entry[0]<up),key=lambda entry:entry[0])
@@ -247,6 +325,15 @@ def save_musicxml(notes, path, bpm=120, title=None, tempo_map=None, meter=(4,4),
         with temporary.open('wb') as output:
             output.write(b'<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n')
             tree.write(output, encoding='utf-8')
+        # Verify the logical pitch and duration of quantized grand-staff MIDI
+        # before replacing the destination. Other score types retain their
+        # existing export path because their semantics need a broader checker.
+        if (piano_hands and meter == (4,4)
+                and all(n.track in (0,1) and n.channel != 9 and
+                        abs(n.start*4-round(n.start*4)) < 1e-7 and
+                        abs(n.duration*4-round(n.duration*4)) < 1e-7 for n in notes)):
+            from .notation_verify import verify_piano_notes
+            verify_piano_notes(notes,temporary)
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)

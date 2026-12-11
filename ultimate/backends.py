@@ -5,6 +5,7 @@ import sys
 import time
 import threading
 import json
+import hashlib
 from collections import deque
 
 FROZEN = getattr(sys, "frozen", False)
@@ -30,6 +31,7 @@ PACKAGES = {
     "beat-this": "beat-this==1.1.0",
     "piano-svsep": "piano-svsep @ https://github.com/CPJKU/piano_svsep/archive/1462e7c28d7adaae033150883a7cb00238ee364a.zip",
     "score-pdf": "verovio==6.4.1",
+    "duet": "duet-score @ https://github.com/wei-zeng98/DuET/archive/ba5a21466fba4c70c60e851cff65ae47c96de963.zip",
     "mt3": "mt3-infer[torch] @ https://github.com/openmirlab/mt3-infer/archive/2ea7d3ebbce9ea7bb65110a779e59ac357f2d7e4.zip",
 }
 
@@ -97,6 +99,24 @@ def python_for(name):
 def executable(name, command):
     return python_for(name).parent / (command + (".exe" if os.name == "nt" else ""))
 
+
+DUET_REVISION = '27e1ed4d66c5e36fdc656517317ffeb65e6fc58e'
+DUET_FILES = {'config.json':'0ac449b9d9f7be4c689e9d4f85282aa97d3a0e2f31cd87de66cadf533acc5abc',
+              'model.safetensors':'89e07104358ca55ed3c8048c3d83b224c28e4ee0aa59e76a0ab0a9189ad114e0'}
+
+
+def duet_model_dir():
+    return ROOT/'data'/'models'/'duet'/DUET_REVISION
+
+
+def duet_model_ready():
+    for name,digest in DUET_FILES.items():
+        path=duet_model_dir()/name
+        if not path.is_file(): return False
+        with path.open('rb') as stream:
+            if hashlib.file_digest(stream,'sha256').hexdigest()!=digest: return False
+    return True
+
 def transkun_torch_backend():
     """Use a CUDA index that supplies the pinned torch/torchaudio pair."""
     if sys.platform == 'darwin':
@@ -125,6 +145,8 @@ def setup_commands(name):
         commands.append(uv_command() + ['pip','install','--python',python,'--torch-backend','cpu','torch==2.8.0','torch-geometric==2.8.0','partitura==1.8.0','torchmetrics==1.9.0','scipy','scikit-learn==1.6.0','pytorch-lightning==2.6.6','verovio==4.2.1','joblib','gitpython','tqdm','numpy','setuptools','pandas==2.2.3'])
         commands.append(uv_command() + ['pip','install','--python',python,'--find-links','https://data.pyg.org/whl/torch-2.8.0+cpu.html','torch-scatter==2.1.2+pt28cpu'])
         commands.append(uv_command() + ['pip','install','--python',python,'--no-deps','--no-build-isolation',PACKAGES[name]])
+    elif name == "duet":
+        commands.append(uv_command() + ['pip','install','--python',python,'--torch-backend','cpu','torch==2.8.0',PACKAGES['duet']])
     elif name == "beat-this":
         commands.append(uv_command() + ['pip', 'install', '--python', python, '--torch-backend', transkun_torch_backend(), 'beat-this==1.1.0', 'torch==2.11.0', 'torchaudio==2.11.0', 'soundfile', 'imageio-ffmpeg'])
     elif name == "transkun":

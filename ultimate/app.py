@@ -98,6 +98,7 @@ class Events(QObject):
     neural_hands_ready = Signal(object)
     update_status = Signal(str)
     update_ready = Signal(str, str)
+    style_report = Signal(str)
 
 
 def label(text, name=None, wrap=False):
@@ -134,6 +135,7 @@ class App(QMainWindow):
         self.events.neural_hands_ready.connect(self.apply_neural_hands)
         self.events.update_status.connect(self.update_status_changed)
         self.events.update_ready.connect(self.update_downloaded)
+        self.events.style_report.connect(self.add_activity)
         self.update_cancel = threading.Event(); self.update_running = False; self.update_path = ''; self.update_digest = ''
         self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.last_activity_progress = -1; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
         self.task_log = []; self.last_error = ''
@@ -415,6 +417,7 @@ class App(QMainWindow):
         self.triplet_check=QCheckBox('Detect triplet rhythms when quantizing'); form.addRow(self.triplet_check)
         self.pedal_check=QCheckBox('Shorten likely pedal-held tails'); self.pedal_check.setToolTip('Requires sustain-pedal events. Key-release times are estimates.'); form.addRow(self.pedal_check)
         self.pedal_melody_check=QCheckBox('Also clarify pedal-sustained melody (experimental)'); form.addRow(self.pedal_melody_check)
+        self.pedal_extend_check=QCheckBox('Estimate sounding lengths for left-hand notes using pedal'); self.pedal_extend_check.setToolTip('Opt-in: extends notation to pedal release or the next repeated pitch. This estimates sounding duration, not how long a key was held; review changes against the original. Requires hand assignment and sustain events.'); form.addRow(self.pedal_extend_check)
         self.auto_hands_check=QCheckBox('Estimate piano hands using pitch and hand reach'); self.auto_hands_check.setToolTip('Estimates hand assignment; review the result. Takes precedence over a fixed split.'); form.addRow(self.auto_hands_check)
         form.addRow(button('Assign hands with Piano SVSep (experimental)',self.neural_hands))
         form.addRow(label('The neural option downloads a large CPU runtime and model on first use (several GB of disk space). Checkpoint terms were not independently confirmed; see Model licenses. Review the assigned hands.','muted',True))
@@ -428,16 +431,207 @@ class App(QMainWindow):
         self.show_tempos_check=QCheckBox('Show performance tempo changes in the score'); form.addRow(self.show_tempos_check)
         self.freely_check=QCheckBox('Mark the score “Freely”'); form.addRow(self.freely_check)
         self.pedal_marks_check=QCheckBox('Show sustain-pedal markings in MusicXML'); form.addRow(self.pedal_marks_check)
+        self.hide_short_pedal_check=QCheckBox('Hide pedal presses shorter than 3/8 beat in the score'); self.hide_short_pedal_check.setToolTip('The pedal directions remain in MusicXML but do not print. Very short presses can be musically meaningful; turn this off to display every detected transition.'); form.addRow(self.hide_short_pedal_check)
+        self.hide_empty_voice_rests_check=QCheckBox('Hide filler rests in otherwise empty voices'); self.hide_empty_voice_rests_check.setChecked(True); self.hide_empty_voice_rests_check.setToolTip('Keeps the rests and their timing in MusicXML but hides rests for an inactive voice when another voice is playing on the same staff.'); form.addRow(self.hide_empty_voice_rests_check)
+        self.hide_covered_voice_rests_check=QCheckBox('Hide secondary rests covered by another voice'); self.hide_covered_voice_rests_check.setChecked(True); self.hide_covered_voice_rests_check.setToolTip('Keeps timing and note values. Hides a secondary voice rest only while another voice sounds throughout it; review voice clarity.'); form.addRow(self.hide_covered_voice_rests_check)
+        self.hide_all_secondary_rests_check=QCheckBox('Hide all rests outside the first voice on each staff'); self.hide_all_secondary_rests_check.setToolTip('Overrides the two rest options above. Hides every rest outside the lowest-numbered voice of each staff; timing remains in MusicXML. This may conceal meaningful voice rests.'); form.addRow(self.hide_all_secondary_rests_check)
+        self.trim_opening_bars_check=QCheckBox('Remove complete empty bars before the first note'); self.trim_opening_bars_check.setToolTip('Opt-in: shifts the score and exported MIDI earlier by whole bars and adjusts controller and tempo events. The source MIDI is preserved.'); form.addRow(self.trim_opening_bars_check)
+        self.clarify_meter_check=QCheckBox('Clarify 4/4 midpoint ties and avoid multiple dots'); self.clarify_meter_check.setChecked(True); self.clarify_meter_check.setToolTip('Splits supported notes with ties after voices are assigned. Unsupported notation is left for review.'); form.addRow(self.clarify_meter_check)
         self.key_picker=QComboBox(); self.key_picker.addItems(['From MIDI','Auto estimate','None','C','G','D','A','E','B','F#','C#','F','Bb','Eb','Ab','Db','Gb','Cb','Am','Em','Bm','F#m','C#m','G#m','D#m','A#m','Dm','Gm','Cm','Fm','Bbm','Ebm','Abm']); form.addRow('Score key',self.key_picker)
         self.pdf_picker=QComboBox(); self.pdf_picker.addItems(['Automatic renderer (Chrome or Edge)','MuseScore 4']); form.addRow('PDF renderer',self.pdf_picker)
         form.addRow(label('The automatic PDF renderer downloads its own dependencies on first use. MuseScore is optional.','muted',True))
         form.addRow(label('These options are estimates. Preview and review changes; the original MIDI is preserved.','muted',True))
+        form.addRow(button('Learn duration style from a finished score', lambda: self.reference_style(False)))
+        form.addRow(button('Test a style profile on another finished score', lambda: self.reference_style(True)))
+        self.style_allow_experimental_check=QCheckBox('Allow experimental style drafts when validation has not passed'); self.style_allow_experimental_check.setToolTip('The candidate can be worse than the baseline. Original MIDI and the current preview are preserved; a change report is saved beside the draft.'); form.addRow(self.style_allow_experimental_check)
+        form.addRow(button('Create a reference-style draft from the preview', self.reference_style_draft))
+        form.addRow(label('DuET code: MIT. DuET model weights: CC BY-NC 4.0 (attribution required; noncommercial use only). The first setup downloads about 409 MiB of weights plus the CPU runtime and dependencies. See Model licenses for links.','muted',True))
+        form.addRow(button('Download and prepare DuET model', self.download_duet_model))
+        form.addRow(button('Generate DuET predictions for the open MIDI', self.generate_duet_predictions))
+        form.addRow(button('Create AI duration review draft from DuET predictions', self.duet_duration_draft))
+        form.addRow(label('Experimental DuET draft: generate predictions for the open MIDI first, then select that prediction folder.','muted',True))
+        form.addRow(label('Experimental: select the matching audio and its transcription first. The tool learns or tests duration proposals; it does not change your notes. A separate-song test is needed to assess generalization.','muted',True))
         tools_row=QHBoxLayout(); tools_row.addWidget(button('Save note review',self.save_note_review)); tools_row.addWidget(button('Compare MIDI',self.compare_midi)); tools_row.addWidget(button('Export PDF',self.export_pdf)); form.addRow(tools_row)
         scroll.setWidget(content); outer.addWidget(scroll); buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close); buttons.rejected.connect(self.cleanup_window.close); outer.addWidget(buttons)
         self.settings['bpm'].setEnabled(False)
-        for control in (self.smooth_check,self.quiet_check,self.triplet_check,self.pedal_check,self.pedal_melody_check,self.auto_hands_check,self.prefer_right_check,self.move_left_chords_check,self.simplify_hands_check,self.keep_tempos_check):
+        for control in (self.smooth_check,self.quiet_check,self.triplet_check,self.pedal_check,self.pedal_melody_check,self.pedal_extend_check,self.trim_opening_bars_check,self.auto_hands_check,self.prefer_right_check,self.move_left_chords_check,self.simplify_hands_check,self.keep_tempos_check):
             control.toggled.connect(self.cleanup_settings_changed)
         for control in (self.smooth_gap,self.minimum_ms,self.quiet_velocity): control.valueChanged.connect(self.cleanup_settings_changed)
+    def reference_style(self, validate):
+        if not self.midi_path or not Path(self.midi_path).is_file() or not self.audio_path or not Path(self.audio_path).is_file():
+            QMessageBox.warning(self,'Reference style','Select the matching audio and open its transcription MIDI first.'); return
+        profile_path=''
+        if validate:
+            profile_path,_=QFileDialog.getOpenFileName(self.cleanup_window,'Choose a trained style profile','','JSON files (*.json)')
+            if not profile_path: return
+        reference,_=QFileDialog.getOpenFileName(self.cleanup_window,'Choose the finished score for this recording','','MuseScore files (*.mscz *.mscx)')
+        if not reference: return
+        destination,_=QFileDialog.getSaveFileName(self.cleanup_window,'Save style evaluation' if validate else 'Save trained style profile','','JSON files (*.json)')
+        if not destination: return
+        if not Path(destination).suffix: destination += '.json'
+        protected=[self.audio_path,self.midi_path,reference]+([profile_path] if profile_path else [])
+        if any(Path(destination).resolve()==Path(p).resolve() for p in protected):
+            QMessageBox.warning(self,'Choose another file','Save the result to a new file to preserve the inputs.'); return
+        audio=self.audio_path; midi=self.midi_path; device=self.device
+        def work():
+            from . import style_profile
+            self.prepare_backend('beat-this')
+            result=[]; self.events.activity.emit('Detecting beats for reference style analysis...')
+            model=backends.ROOT/'data'/'models'/'beat-this'/'final0.ckpt'
+            backends.run([str(backends.python_for('beat-this')),str(backends.RESOURCES/'ultimate'/'beat_worker.py'),audio,str(model),device],self.log,job=self.job,progress=self.events.progress.emit,result=result.append)
+            if len(result)!=1 or not isinstance(result[0],dict): raise ValueError('Beat detection returned no usable result.')
+            if validate:
+                profile=json.loads(Path(profile_path).read_text(encoding='utf-8-sig'))
+                report=style_profile.validate(profile,reference,midi,result[0].get('beats',[]))
+                output=dict(profile); output['independent_validation']=report
+                metrics=report['metrics']; summary=f"Style test: {metrics['suggestions']} suggestions; quality gate {'passed' if report['gate_passed'] else 'not passed'}."
+            else:
+                output=style_profile.calibrate(reference,midi,result[0].get('beats',[]))
+                metrics=output['cross_validation']; summary=f"Style profile: {output['alignment']['matched_notes']} matched notes, {metrics['suggestions']} held-out-section suggestions. Separate-song validation needed."
+            if self.job.cancelled.is_set(): raise backends.JobCancelled()
+            style_profile.write_profile(destination,output)
+            self.log(summary+'\nSaved: '+destination+'\n')
+            self.events.style_report.emit(summary+' Saved: '+destination)
+        self.task(work,'Testing reference style' if validate else 'Learning reference style')
+
+    def reference_style_draft(self):
+        try:
+            if not self.alignment or self.alignment_dirty or self.alignment.get('warning'):
+                raise ValueError('Align bars to the matching audio with a reliable detected beat grid first.')
+            if not self.hands_assigned: raise ValueError('Preview with contextual automatic piano hands first.')
+            baseline=self.collect_preview_notes()
+            if {n.track for n in baseline}!={0,1} or len({n.channel for n in baseline})!=1:
+                raise ValueError('This experimental draft requires a two-hand, single-channel piano preview.')
+            profile_path,_=QFileDialog.getOpenFileName(self.cleanup_window,'Choose a trained style profile','','JSON files (*.json)')
+            if not profile_path: return
+            from . import style_profile
+            profile=json.loads(Path(profile_path).read_text(encoding='utf-8-sig')); style_profile.check_profile(profile)
+            experimental=self.style_allow_experimental_check.isChecked()
+            if not experimental and not (profile.get('independent_validation') or {}).get('gate_passed'):
+                raise ValueError('The profile has not passed independent validation. To make a clearly labeled review draft, enable the experimental option.')
+            destination,_=QFileDialog.getSaveFileName(self.cleanup_window,'Save style review draft','','MusicXML (*.musicxml)')
+            if not destination: return
+            if not Path(destination).suffix: destination += '.musicxml'
+            target=Path(destination); report=target.with_name(target.stem+' - changes.json')
+            if report.exists(): raise ValueError('The accompanying change report already exists; choose a different filename.')
+            if any(target.resolve()==Path(p).resolve() for p in (self.midi_path,self.audio_path,profile_path)):
+                raise ValueError('Save the draft to a new file to preserve the inputs.')
+            raw=list(self.notes); raw_tempos=list(self.midi_tempos); raw_events=list(self.midi_events); source_midi=self.midi_path
+            beats=list(self.alignment['beats']); preview_events=list(self.preview_events)
+            tempos=list(self.preview_tempos) if self.preview_tempos and self.xml_tempos_check.isChecked() else None
+            meter=self.preview_meter; bpm=self.settings['bpm'].value(); title=self.score_title.text() or target.stem
+            key=self.selected_score_key(baseline); pedal=self.pedal_marks_check.isChecked(); clarify=self.clarify_meter_check.isChecked(); short_pedal=self.hide_short_pedal_check.isChecked()
+            all_rests=self.hide_all_secondary_rests_check.isChecked(); empty=self.hide_empty_voice_rests_check.isChecked() and not all_rests; covered=self.hide_covered_voice_rests_check.isChecked() and not all_rests
+            show_tempos=self.show_tempos_check.isChecked(); freely=self.freely_check.isChecked()
+            def work():
+                from .style_candidates import candidate_from_preview
+                from .notation_cleanup import hide_empty_voice_rests, hide_redundant_secondary_rests, hide_all_secondary_voice_rests
+                from .pedal_notation import add_pedal_directions
+                from .rhythm_readability import clarify_rhythm
+                candidate,changes,origin=candidate_from_preview(raw,raw_tempos,raw_events,beats,baseline,profile,experimental)
+                if not changes: raise ValueError('The profile found no sufficiently supported duration changes for this preview.')
+                with tempfile.TemporaryDirectory(prefix='.style-draft-',dir=target.parent) as folder:
+                    folder=Path(folder); current=folder/'score.musicxml'
+                    score.save_musicxml(candidate,current,bpm,title=title,tempo_map=tempos,meter=meter,key_signature=key,freely=freely,hide_performance_tempos=not show_tempos,piano_hands=True,clarify_meter=clarify)
+                    operations=([clarify_rhythm] if clarify and meter==(4,4) else []) + ([lambda a,b: add_pedal_directions(a,b,preview_events,meter,minimum_visible_press=.375 if short_pedal else 0)] if pedal else []) + ([hide_all_secondary_voice_rests] if all_rests else []) + ([hide_empty_voice_rests] if empty else []) + ([hide_redundant_secondary_rests] if covered else [])
+                    pedal_detail=None
+                    for i,operation in enumerate(operations):
+                        nxt=folder/f'stage-{i}.musicxml'; outcome=operation(current,nxt)
+                        if isinstance(outcome,dict) and outcome.get('outside_score'): raise ValueError('Some pedal events are outside the score; review the alignment.')
+                        if isinstance(outcome,dict) and 'hidden_short_presses' in outcome: pedal_detail=outcome
+                        current=nxt
+                    detail={'experimental':experimental,'gate_passed':bool((profile.get('independent_validation') or {}).get('gate_passed')),'source_midi_sha256':style_profile.sha256(source_midi),'beat_origin_index':origin,'changes':changes,'pedal_notation':pedal_detail,'warning':'Duration suggestions are estimates, not verified key holds. The original MIDI and preview were not changed.'}
+                    staged_report=folder/'changes.json'; style_profile.write_profile(staged_report,detail)
+                    if self.job.cancelled.is_set(): raise backends.JobCancelled()
+                    if report.exists(): raise FileExistsError('The accompanying change report already exists.')
+                    os.replace(staged_report,report)
+                    try: os.replace(current,target)
+                    except Exception:
+                        report.unlink(missing_ok=True); raise
+                self.events.style_report.emit(f'Reference-style draft saved: {target}. {len(changes)} duration changes; review the accompanying report.')
+            self.task(work,'Creating reference-style review draft')
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            QMessageBox.warning(self.cleanup_window,'Unable to create style draft',str(exc))
+
+    def download_duet_model(self):
+        self.task(self.prepare_duet,'Downloading and preparing DuET')
+
+    def prepare_duet(self):
+        self.prepare_backend('duet')
+        if not backends.duet_model_ready():
+            self.events.activity.emit('Downloading the noncommercial DuET weights and verifying checksums...')
+            worker=backends.RESOURCES/'ultimate'/'duet_download_worker.py'
+            backends.run([str(backends.python_for('duet')),str(worker),str(backends.duet_model_dir()),backends.DUET_REVISION,json.dumps(backends.DUET_FILES)],self.log,job=self.job,progress=self.events.progress.emit)
+        if not backends.duet_model_ready(): raise ValueError('DuET model files are missing or failed checksum verification.')
+        self.events.activity.emit('DuET model is ready for noncommercial use.')
+
+    def generate_duet_predictions(self):
+        if not self.midi_path or not Path(self.midi_path).is_file():
+            QMessageBox.warning(self.cleanup_window,'DuET predictions','Open the source MIDI first.'); return
+        parent=QFileDialog.getExistingDirectory(self.cleanup_window,'Choose a folder for the new DuET prediction folder')
+        if not parent: return
+        midi=Path(self.midi_path); destination=Path(parent)/(midi.stem+' - DuET predictions')
+        if destination.exists():
+            QMessageBox.warning(self.cleanup_window,'DuET predictions','The prediction folder already exists. Choose a different parent folder to avoid overwriting it.'); return
+        def work():
+            self.prepare_duet()
+            backends.run([str(backends.executable('duet','duet')),str(midi),'--model',str(backends.duet_model_dir()),'--offline','--device','cpu','-o',str(destination)],self.log,job=self.job,progress=self.events.progress.emit)
+            if not (destination/'score.npz').is_file() or not (destination/'notes.json').is_file() or not (destination/'report.json').is_file():
+                raise ValueError('DuET did not produce the required prediction files.')
+            self.events.style_report.emit(f'DuET predictions saved in {destination}. Select that folder when creating the review draft.')
+        self.task(work,'Generating DuET predictions on CPU')
+
+    def duet_duration_draft(self):
+        try:
+            if not self.midi_path or not self.notes or not self.hands_assigned:
+                raise ValueError('Open a MIDI and preview with automatic piano hands first.')
+            baseline=self.collect_preview_notes()
+            if {n.track for n in baseline}!={0,1} or len({n.channel for n in baseline})!=1:
+                raise ValueError('A two-hand, single-channel piano preview is required.')
+            folder=QFileDialog.getExistingDirectory(self.cleanup_window,'Select DuET prediction folder')
+            if not folder: return
+            destination,_=QFileDialog.getSaveFileName(self.cleanup_window,'Save AI duration review draft','','MusicXML (*.musicxml)')
+            if not destination: return
+            if not Path(destination).suffix: destination+='.musicxml'
+            target=Path(destination); report=target.with_name(target.stem+' - changes.json')
+            if target.exists() or report.exists(): raise ValueError('Choose a new filename; draft and report must not overwrite existing files.')
+            raw=list(self.notes); source=self.midi_path; preview_events=list(self.preview_events)
+            tempos=list(self.preview_tempos) if self.preview_tempos and self.xml_tempos_check.isChecked() else None
+            meter=self.preview_meter; bpm=self.settings['bpm'].value(); title=self.score_title.text() or target.stem
+            key=self.selected_score_key(baseline); pedal=self.pedal_marks_check.isChecked(); clarify=self.clarify_meter_check.isChecked(); short_pedal=self.hide_short_pedal_check.isChecked()
+            all_rests=self.hide_all_secondary_rests_check.isChecked(); empty=self.hide_empty_voice_rests_check.isChecked() and not all_rests; covered=self.hide_covered_voice_rests_check.isChecked() and not all_rests
+            show_tempos=self.show_tempos_check.isChecked(); freely=self.freely_check.isChecked()
+            def work():
+                from .duet_proposals import load_predictions, order_preview, apply_local_right_hand_durations
+                from .notation_cleanup import hide_empty_voice_rests, hide_redundant_secondary_rests, hide_all_secondary_voice_rests
+                from .pedal_notation import add_pedal_directions
+                from .rhythm_readability import clarify_rhythm
+                from .style_profile import sha256, write_profile
+                ordered=order_preview(raw,baseline)
+                candidate,detail=apply_local_right_hand_durations(raw,ordered,load_predictions(source,raw,folder))
+                if not detail['changes']: raise ValueError('No sufficiently supported duration changes were found.')
+                detail.update({'experimental':True,'source_midi_sha256':sha256(source),'warning':'Estimated note durations need musical review; the original MIDI and preview are unchanged.'})
+                with tempfile.TemporaryDirectory(prefix='.duet-draft-',dir=target.parent) as temp:
+                    temp=Path(temp); current=temp/'score.musicxml'
+                    score.save_musicxml(candidate,current,bpm,title=title,tempo_map=tempos,meter=meter,key_signature=key,freely=freely,hide_performance_tempos=not show_tempos,piano_hands=True,clarify_meter=clarify)
+                    operations=([clarify_rhythm] if clarify and meter==(4,4) else []) + ([lambda a,b: add_pedal_directions(a,b,preview_events,meter,minimum_visible_press=.375 if short_pedal else 0)] if pedal else []) + ([hide_all_secondary_voice_rests] if all_rests else []) + ([hide_empty_voice_rests] if empty else []) + ([hide_redundant_secondary_rests] if covered else [])
+                    for i,operation in enumerate(operations):
+                        nxt=temp/f'stage-{i}.musicxml'; outcome=operation(current,nxt)
+                        if isinstance(outcome,dict) and outcome.get('outside_score'): raise ValueError('Some pedal events are outside the score; review the alignment.')
+                        if isinstance(outcome,dict) and 'hidden_short_presses' in outcome: detail['pedal_notation']=outcome
+                        current=nxt
+                    staged_report=temp/'changes.json'; write_profile(staged_report,detail)
+                    if self.job.cancelled.is_set(): raise backends.JobCancelled()
+                    if target.exists() or report.exists(): raise FileExistsError('The destination already exists.')
+                    os.replace(staged_report,report)
+                    try: os.replace(current,target)
+                    except Exception:
+                        report.unlink(missing_ok=True); raise
+                self.events.style_report.emit(f'AI duration review draft saved: {target}. {len(detail["changes"])} changes; review the accompanying report.')
+            self.task(work,'Creating AI duration review draft')
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            QMessageBox.warning(self.cleanup_window,'Unable to create AI duration draft',str(exc))
+
     def show_cleanup_options(self):
         self.cleanup_window.setStyleSheet(DARK_STYLE if self.theme=='Dark' else STYLE); self.cleanup_window.exec()
     def update_tempo_control(self, *_):
@@ -581,13 +775,16 @@ class App(QMainWindow):
         self.logview.moveCursor(self.logview.textCursor().MoveOperation.End); self.logview.insertPlainText(text); self.logview.ensureCursorVisible()
     def backend_available(self, backend):
         if backend == 'music-to-midi': return bool((self.music_to_midi_cli and Path(self.music_to_midi_cli).is_file()) or backends.managed_music_to_midi_cli())
+        if backend == 'duet':
+            site=backends.python_for(backend).parent.parent / ('Lib/site-packages' if os.name=='nt' else 'lib/python3.11/site-packages')
+            return backends.python_for(backend).is_file() and backends.executable(backend,'duet').is_file() and all((site/name).is_dir() for name in ('duet','torch','numpy','mido','safetensors','huggingface_hub','pandas','scipy'))
         if backend == 'piano-svsep':
             site=backends.python_for(backend).parent.parent / ('Lib/site-packages' if os.name=='nt' else 'lib/python3.11/site-packages')
             return backends.python_for(backend).is_file() and all((site/name).is_dir() for name in ('piano_svsep','torch','torch_scatter','torch_geometric','pytorch_lightning','partitura','pandas','sklearn','verovio'))
         if backend == 'score-pdf':
             site=backends.python_for(backend).parent.parent / ('Lib/site-packages' if os.name=='nt' else 'lib/python3.11/site-packages')
             return backends.python_for(backend).is_file() and all((site/name).is_dir() for name in ('verovio','svglib','reportlab'))
-        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer','pymss':'pymss','youtube':'yt-dlp','beat-this':'beat_this'}
+        commands={'basic-pitch':'basic-pitch','transkun':'transkun','muscriptor':'muscriptor','mt3':'mt3-infer','pymss':'pymss','youtube':'yt-dlp','beat-this':'beat_this','duet':'duet'}
         if not backends.executable(backend, commands[backend]).exists(): return False
         if backend in ('transkun', 'youtube'):
             site = backends.python_for(backend).parent.parent / ('Lib/site-packages' if os.name == 'nt' else 'lib/python3.11/site-packages')
@@ -989,6 +1186,11 @@ class App(QMainWindow):
                 piano=[n for n in base if n.track not in self.vocal_tracks and n.channel!=9]
                 if len({n.track for n in piano})>1: raise ValueError('Hand splitting requires one piano track. Other tracks will be preserved.')
                 base=[score.Note(n.pitch,n.start,n.duration,n.velocity,(0 if n.pitch>=s['split'].value() else 1) if n.track not in self.vocal_tracks and n.channel!=9 else n.track+2,n.channel) for n in base]
+            if self.pedal_extend_check.isChecked():
+                if not (self.auto_hands_check.isChecked() or self.split_check.isChecked()): raise ValueError('Assign piano hands before estimating left-hand sounding lengths.')
+                if not cleanup.pedal_intervals(events): raise ValueError('Sustain pedal events are required to estimate sounding lengths.')
+                from .piano_layout import estimate_pedal_sounding_lengths
+                base=estimate_pedal_sounding_lengths(base,events,left_hand_only=True)
             if self.triplet_check.isChecked(): base=cleanup.adaptive_quantize(base,s['grid'].value(),s['strength'].value())
             notes=score.clean(base,s['minimum'].value(),s['velocity'].value(),0 if self.triplet_check.isChecked() else s['grid'].value(),s['strength'].value(),None,s['poly'].value())
             if self.simplify_hands_check.isChecked():
@@ -996,6 +1198,9 @@ class App(QMainWindow):
                 def piano_note(n): return n.channel!=9 and (n.track in (0,1) if is_split else n.track not in self.vocal_tracks)
                 piano=[n for n in notes if piano_note(n)]; other=[n for n in notes if not piano_note(n)]
                 notes=sorted(cleanup.simplify_hands(piano)+other,key=lambda n:(n.start,n.pitch))
+            if self.trim_opening_bars_check.isChecked():
+                notes,events,self.preview_tempos,removed=score.trim_empty_leading_bars(notes,events,self.preview_tempos,self.preview_meter)
+                if removed and self.preview_tempos: self.settings['bpm'].setValue(round(mido.tempo2bpm(self.preview_tempos[0][1])))
             self.hands_assigned=self.auto_hands_check.isChecked() or self.split_check.isChecked()
             self.preview_instruments=({0:{'program':0},1:{'program':0},**{track+2:info for track,info in self.midi_instruments.items() if track in self.vocal_tracks or info.get('channel')==9}} if self.hands_assigned else dict(self.midi_instruments))
             self.preview_events=events; self.preview_channels=[n.channel for n in notes]
@@ -1024,10 +1229,46 @@ class App(QMainWindow):
         selected=self.key_picker.currentText()
         return self.midi_key if selected=='From MIDI' else (cleanup.estimate_key(notes) if selected=='Auto estimate' else (None if selected=='None' else selected))
     def write_score_xml(self, notes, path):
-        score.save_musicxml(notes,path,self.settings['bpm'].value(),title=self.score_title.text(),tempo_map=self.preview_tempos if self.xml_tempos_check.isChecked() else None,meter=self.preview_meter,
-                            key_signature=self.selected_score_key(notes),freely=self.freely_check.isChecked(),
-                            pedal_events=self.preview_events if self.pedal_marks_check.isChecked() else None,
-                            hide_performance_tempos=not self.show_tempos_check.isChecked(),piano_hands=self.hands_assigned,track_instruments=self.preview_instruments)
+        piano_tracks = {n.track for n in notes}
+        piano_channels = {n.channel for n in notes}
+        exact_pedal = (self.pedal_marks_check.isChecked() and self.hands_assigned
+                       and piano_tracks == {0,1} and len(piano_channels) == 1)
+        if self.pedal_marks_check.isChecked() and self.hide_short_pedal_check.isChecked() and not exact_pedal:
+            raise ValueError('Hiding short pedal presses requires a two-hand, single-channel piano preview.')
+        def write(destination):
+            score.save_musicxml(notes,destination,self.settings['bpm'].value(),title=self.score_title.text() or Path(path).stem,tempo_map=self.preview_tempos if self.xml_tempos_check.isChecked() else None,meter=self.preview_meter,
+                                key_signature=self.selected_score_key(notes),freely=self.freely_check.isChecked(),
+                                pedal_events=self.preview_events if self.pedal_marks_check.isChecked() and not exact_pedal else None,
+                                hide_performance_tempos=not self.show_tempos_check.isChecked(),piano_hands=self.hands_assigned,track_instruments=self.preview_instruments,clarify_meter=self.clarify_meter_check.isChecked())
+        clean_all_secondary = self.hide_all_secondary_rests_check.isChecked()
+        clean_empty = self.hide_empty_voice_rests_check.isChecked() and not clean_all_secondary
+        clean_covered = self.hide_covered_voice_rests_check.isChecked() and not clean_all_secondary
+        clarify_rhythms = self.clarify_meter_check.isChecked() and self.hands_assigned and self.preview_meter==(4,4)
+        if not clean_empty and not clean_covered and not clean_all_secondary and not exact_pedal and not clarify_rhythms:
+            write(path); return
+        from .notation_cleanup import hide_empty_voice_rests, hide_redundant_secondary_rests, hide_all_secondary_voice_rests
+        destination=Path(path); temporaries=[]
+        def temporary_path():
+            with tempfile.NamedTemporaryFile(suffix='.musicxml',dir=destination.parent,delete=False) as handle:
+                value=Path(handle.name)
+            temporaries.append(value); return value
+        def add_pedal(source,target):
+            from .pedal_notation import add_pedal_directions
+            staged=temporary_path()
+            result=add_pedal_directions(source,staged,self.preview_events,self.preview_meter,minimum_visible_press=.375 if self.hide_short_pedal_check.isChecked() else 0)
+            if result['outside_score']:
+                raise ValueError(f"{result['outside_score']} pedal transitions fall outside the score; review the timing before export.")
+            if result['hidden_short_presses']: self.log(f"Hidden from print: {len(result['hidden_short_presses'])} short pedal presses; the directions remain in MusicXML.\n")
+            os.replace(staged,target)
+        try:
+            current=temporary_path(); write(current)
+            from .rhythm_readability import clarify_rhythm
+            operations = ([clarify_rhythm] if clarify_rhythms else []) + ([add_pedal] if exact_pedal else []) + ([hide_all_secondary_voice_rests] if clean_all_secondary else []) + ([hide_empty_voice_rests] if clean_empty else []) + ([hide_redundant_secondary_rests] if clean_covered else [])
+            for i,operation in enumerate(operations):
+                target=destination if i==len(operations)-1 else temporary_path()
+                operation(current,target); current=target
+        finally:
+            for temporary in temporaries: temporary.unlink(missing_ok=True)
     def export(self, xml):
         try:
             notes=self.collect_preview_notes()

@@ -80,6 +80,65 @@ class ScoreTests(unittest.TestCase):
             self.assertTrue(all(int(v)>0 for v in voices))
             self.assertTrue(tree.findall('.//note/chord'))
 
+    def test_trim_leading_bars_moves_notes_controls_and_tempo_together(self):
+        from ultimate.score import trim_empty_leading_bars
+        notes=[Note(60,8.5,1,80)]
+        events=[(2,mido.Message('control_change',control=64,value=127)),(9,mido.Message('control_change',control=64,value=0))]
+        tempos=[(0,500000),(4,600000),(10,550000)]
+        shifted,controls,mapped,amount=trim_empty_leading_bars(notes,events,tempos,(4,4))
+        self.assertEqual(amount,8)
+        self.assertEqual(shifted[0].start,.5)
+        self.assertEqual([x[0] for x in controls],[0,1])
+        self.assertEqual(mapped,[(0,600000),(2,550000)])
+        self.assertEqual(notes[0].start,8.5)
+
+    def test_constant_tempo_copy_keeps_non_tempo_events_at_original_ticks(self):
+        from ultimate.score import save_constant_tempo_copy
+        with tempfile.TemporaryDirectory() as folder:
+            source=Path(folder)/'original.mid'; output=Path(folder)/'notation.mid'
+            midi=mido.MidiFile(ticks_per_beat=480); track=mido.MidiTrack(); midi.tracks.append(track)
+            track.extend([mido.MetaMessage('set_tempo',tempo=500000,time=0),mido.Message('note_on',note=60,velocity=80,time=120),mido.MetaMessage('set_tempo',tempo=600000,time=120),mido.Message('control_change',control=64,value=127,time=120),mido.Message('note_off',note=60,time=120),mido.MetaMessage('end_of_track',time=0)])
+            midi.save(source); original=source.read_bytes(); save_constant_tempo_copy(source,output)
+            def events(path):
+                result=[]
+                for t in mido.MidiFile(path).tracks:
+                    tick=0
+                    for msg in t:
+                        tick+=msg.time
+                        if msg.type not in ('set_tempo','end_of_track'): result.append((tick,msg.type,getattr(msg,'note',None),getattr(msg,'control',None)))
+                return result
+            self.assertEqual(events(source),events(output))
+            self.assertEqual(source.read_bytes(),original)
+            self.assertEqual(sum(m.type=='set_tempo' for t in mido.MidiFile(output).tracks for m in t),1)
+
+    def test_half_bar_is_shown_by_tie_without_changing_note_length(self):
+        from music21 import converter
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'meter.musicxml'
+            save_musicxml([Note(60,1,2,80), Note(64,1,2,80)],path,meter=(4,4))
+            tree=ET.parse(path)
+            self.assertTrue(tree.findall('.//tie[@type="start"]'))
+            self.assertTrue(tree.findall('.//tie[@type="stop"]'))
+            parsed=converter.parse(str(path))
+            self.assertTrue(parsed.recurse().getElementsByClass('Chord'))
+            self.assertEqual(len([x for x in tree.findall('.//note/pitch') if x.findtext('step')=='C']),2)
+
+    def test_overlapping_voices_keep_logical_pitches_and_durations(self):
+        from ultimate.notation_verify import pitched_events
+        notes=[Note(60,1,2,80), Note(64,1.5,.25,90), Note(67,2.25,1,90)]
+        with tempfile.TemporaryDirectory() as folder:
+            before=Path(folder)/'before.musicxml'; after=Path(folder)/'after.musicxml'
+            save_musicxml(notes,before,clarify_meter=False)
+            save_musicxml(notes,after,clarify_meter=True)
+            self.assertEqual(pitched_events(before),pitched_events(after))
+
+    def test_barline_starting_note_is_not_split_at_half_bar(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'whole.musicxml'; save_musicxml([Note(60,0,4,80)],path,meter=(4,4))
+            tree=ET.parse(path)
+            self.assertEqual(len(tree.findall('.//note/pitch')),1)
+            self.assertFalse(tree.findall('.//tie'))
+
     def test_reads_notes_whose_channel_events_span_tracks(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'split-events.mid'; midi=mido.MidiFile(ticks_per_beat=480)

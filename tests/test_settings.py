@@ -47,6 +47,106 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(dialog.call_args.args[2], str(root/'audio'))
             restored.close()
 
+    def test_export_applies_all_secondary_rests_and_midpoint_option(self):
+        fixture = ('<score-partwise><part><measure>'
+                   '<note><rest/><voice>1</voice><staff>1</staff></note>'
+                   '<note><rest/><voice>2</voice><staff>1</staff></note>'
+                   '<note><pitch><step>C</step><octave>4</octave></pitch><voice>2</voice><staff>1</staff></note>'
+                   '</measure></part></score-partwise>')
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            window=App(); self.addCleanup(window.close)
+            window.hide_all_secondary_rests_check.setChecked(True)
+            window.clarify_meter_check.setChecked(False)
+            target=Path(folder)/'result.musicxml'
+            def fake_save(notes,path,*args,**kwargs): Path(path).write_text(fixture,encoding='utf-8')
+            with patch.object(score,'save_musicxml',side_effect=fake_save) as save:
+                window.write_score_xml([score.Note(60,0,1,80)],target)
+            self.assertFalse(save.call_args.kwargs['clarify_meter'])
+            notes=ET.parse(target).findall('.//note')
+            self.assertIsNone(notes[0].get('print-object'))
+            self.assertEqual(notes[1].get('print-object'),'no')
+            self.assertIsNone(notes[2].get('print-object'))
+
+    def test_duet_draft_exports_review_copy_and_change_report(self):
+        import threading
+        from types import SimpleNamespace
+        import numpy as np
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            root=Path(folder); midi=root/'input.mid'; prediction=root/'predictions'; prediction.mkdir()
+            score.save_midi([score.Note(60+i%8,i,.5,80,0,0) for i in range(24)],midi)
+            raw=score.read_midi(midi)
+            rows=np.array([[n.pitch,n.start,1,0] for n in raw],dtype=float)
+            np.savez(prediction/'score.npz',notes=rows)
+            (prediction/'notes.json').write_text(json.dumps([{'input_id':i,'pitch':n.pitch} for i,n in enumerate(raw)]))
+            (prediction/'report.json').write_text(json.dumps({'status':'complete','input_coverage':1.0,'midi_input_cleanup':{'nonpositive_duration_notes':0,'unmatched_note_off_events':0,'unclosed_note_on_events':0,'input_note_on_events':len(raw),'retained_notes':len(raw)}}))
+            window=App(); self.addCleanup(window.close); window.midi_path=str(midi); window.notes=raw; window.hands_assigned=True
+            window.job=SimpleNamespace(cancelled=threading.Event())
+            baseline=[score.Note(n.pitch,n.start,n.duration,n.velocity,int(i%3==0),n.channel) for i,n in enumerate(raw)]
+            target=root/'draft.musicxml'
+            with patch.object(window,'collect_preview_notes',return_value=baseline), patch.object(window,'task',side_effect=lambda fn,*args:fn()), patch.object(QFileDialog,'getExistingDirectory',return_value=str(prediction)), patch.object(QFileDialog,'getSaveFileName',return_value=(str(target),'')):
+                window.duet_duration_draft()
+            self.assertTrue(target.exists())
+            changes=json.loads((root/'draft - changes.json').read_text())
+            self.assertGreater(len(changes['changes']),0)
+            self.assertEqual(len(score.read_midi(midi)),24)
+
+    def test_duet_prediction_prepares_managed_model_without_executable_dialog(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends,'ROOT',Path(folder)):
+            root=Path(folder); midi=root/'song.mid'; midi.write_bytes(b'midi')
+            window=App(); self.addCleanup(window.close); window.midi_path=str(midi)
+            calls=[]
+            def execute(command,*args,**kwargs):
+                calls.append(command); output=Path(command[command.index('-o')+1]); output.mkdir()
+                for name in ('score.npz','notes.json','report.json'): (output/name).write_bytes(b'x')
+            with patch.object(window,'prepare_duet') as prepare, patch.object(window,'task',side_effect=lambda fn,*args:fn()), patch.object(backends,'run',side_effect=execute), patch.object(QFileDialog,'getExistingDirectory',return_value=str(root)), patch.object(QFileDialog,'getOpenFileName') as prompt:
+                window.generate_duet_predictions()
+            prepare.assert_called_once(); prompt.assert_not_called()
+            self.assertIn('--offline',calls[0]); self.assertEqual(calls[0][calls[0].index('--model')+1],str(backends.duet_model_dir()))
+
+    def test_duet_prepare_downloads_missing_model_and_checks_result(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends,'ROOT',Path(folder)):
+            window=App(); self.addCleanup(window.close); calls=[]
+            with patch.object(window,'prepare_backend') as prepare, patch.object(backends,'duet_model_ready',side_effect=[False,True]), patch.object(backends,'run',side_effect=lambda cmd,*args,**kwargs:calls.append(cmd)):
+                window.prepare_duet()
+            prepare.assert_called_once_with('duet')
+            self.assertEqual(len(calls),1)
+            self.assertTrue(calls[0][1].endswith('duet_download_worker.py'))
+            self.assertIn(backends.DUET_REVISION,calls[0])
+
+    def test_piano_pedal_option_places_timed_transitions_once(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            window=App(); self.addCleanup(window.close)
+            window.hands_assigned=True; window.pedal_marks_check.setChecked(True)
+            window.preview_events=[(.25,mido.Message('control_change',control=64,value=127)),(1.5,mido.Message('control_change',control=64,value=0))]
+            output=Path(folder)/'pedal.musicxml'
+            window.write_score_xml([score.Note(72,0,1,80,0),score.Note(48,0,2,80,1)],output)
+            root=ET.parse(output); pedals=root.findall('.//pedal')
+            self.assertEqual([x.get('type') for x in pedals],['start','stop'])
+            self.assertEqual([x.findtext('offset') for x in root.findall('.//direction') if x.find('direction-type/pedal') is not None],['2520','15120'])
+
+    def test_unrepresentable_pedal_transition_does_not_replace_destination(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            window=App(); self.addCleanup(window.close)
+            window.hands_assigned=True; window.pedal_marks_check.setChecked(True)
+            window.hide_empty_voice_rests_check.setChecked(False); window.hide_covered_voice_rests_check.setChecked(False)
+            window.preview_events=[(0,mido.Message('control_change',control=64,value=127)),(20,mido.Message('control_change',control=64,value=0))]
+            output=Path(folder)/'existing.musicxml';output.write_text('existing')
+            with self.assertRaisesRegex(ValueError,'outside the score'):
+                window.write_score_xml([score.Note(72,0,1,80,0),score.Note(48,0,1,80,1)],output)
+            self.assertEqual(output.read_text(),'existing')
+
+    def test_trim_opening_option_updates_preview_and_controller_positions(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
+            path=Path(folder)/'input.mid'
+            events=[(2,mido.Message('control_change',control=64,value=127)),(9,mido.Message('control_change',control=64,value=0))]
+            score.save_midi([score.Note(60,8.5,1,80)],path,expression_events=events,tempo_map=[(0,500000),(4,600000),(10,550000)])
+            window=App(); self.addCleanup(window.close); window.load_midi(str(path))
+            window.trim_opening_bars_check.setChecked(True); window.preview()
+            self.assertAlmostEqual(float(window.notes_table.item(0,1).text()),.5)
+            self.assertEqual([x[0] for x in window.preview_events],[0,1])
+            self.assertEqual(window.preview_tempos,[(0,600000),(2,550000)])
+            self.assertAlmostEqual(score.read_midi(path)[0].start,8.5)
+
     def test_transcription_result_becomes_cleanup_input(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(backends, 'ROOT', Path(folder)):
             root=Path(folder); result=root/'result.mid'; score.save_midi([score.Note(72,0,1,80)],result)
