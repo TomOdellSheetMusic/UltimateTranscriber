@@ -848,7 +848,8 @@ class App(QMainWindow):
         if self.busy:
             elapsed = int(time.monotonic() - self.started_at)
             detail = self.progress_label or 'Preparing or processing; CPU models may take several minutes'
-            self.status.setText(f'{self.task_label} - {detail} ({elapsed // 60}:{elapsed % 60:02})')
+            text = detail if self.progress_label and self.task_label.startswith('Downloading ') else f'{self.task_label} - {detail}'
+            self.status.setText(f'{text} ({elapsed // 60}:{elapsed % 60:02})')
     def cancel_task(self):
         if self.job and self.busy and not self.job.cancelled.is_set():
             self.cancel_button.setEnabled(False)
@@ -861,7 +862,7 @@ class App(QMainWindow):
         if message.startswith('Cancelled:') and not self.catalog: self.catalog_requested=False
         if message.startswith('Finished: Downloading '):
             name=message.removeprefix('Finished: Downloading '); self.filter_catalog(); self.select_downloaded_model(name)
-        if message == 'Finished: Separating audio':
+        if message == 'Finished: Processing audio':
             name=self.selected_model_name(); self.filter_catalog()
             if name: self.select_downloaded_model(name)
         if message == 'Finished: Preparing pymss': self.load_catalog()
@@ -1010,8 +1011,9 @@ class App(QMainWindow):
         name=self.selected_model_name()
         if not name: QMessageBox.information(self,'Choose a model','Select a separation model first.'); return
         def work():
+            self.events.progress.emit(0,0,'Preparing download')
             self.prepare_backend('pymss')
-            backends.run([str(backends.executable('pymss','pymss')),'download',name],self.log,job=self.job)
+            backends.run([str(backends.python_for('pymss')),str(backends.RESOURCES/'ultimate'/'separate_worker.py'),'--download',name],self.log,job=self.job,progress=self.events.progress.emit)
         self.task(work,'Downloading '+name)
     def run_separation(self):
         try:
@@ -1021,11 +1023,15 @@ class App(QMainWindow):
             if self.stem_checks and not stems: raise ValueError('Select at least one part to save.')
         except Exception as exc: QMessageBox.warning(self,'Check your selection',str(exc)); return
         device=getattr(self,'device','cpu')
+        entry=next((x for x in self.catalog if x.get('name') == name), {})
+        root=self.current_model_root()
+        needs_download=not root or not model_catalog.is_downloaded(entry,root)
         def work():
+            if needs_download: self.events.progress.emit(0,0,'Preparing download')
             self.prepare_backend('pymss')
             backends.run([str(backends.python_for('pymss')),str(backends.RESOURCES/'ultimate'/'separate_worker.py'),name,str(audio),str(out),device,*stems],self.log,job=self.job,progress=self.events.progress.emit)
             self.events.activity.emit('Stems saved in '+str(out))
-        self.task(work,'Separating audio')
+        self.task(work,'Processing audio')
     def selected_models(self): return [name for name,check in self.model_checks.items() if check.isChecked()]
     def install_selected(self):
         names=list(dict.fromkeys(MODELS[m][0] for m in self.selected_models()))
