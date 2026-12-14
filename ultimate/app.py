@@ -57,6 +57,12 @@ QPushButton#primary:hover { background: #12594f; }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: white; border: 1px solid #cbd9d5; border-radius: 6px; padding: 7px; }
 QTableWidget, QTextEdit { background: white; border: 1px solid #e0e7e4; border-radius: 8px; gridline-color: #edf1ef; selection-background-color: #cce4dd; selection-color: #173a35; }
 QHeaderView::section { background: #f2f6f4; border: 0; padding: 8px; color: #58706d; font-weight: 600; }
+QTableWidget#catalogTable QHeaderView::section { border-right: 1px solid #b5c9c2; }
+QTabWidget#catalogTabs::pane { border: 0; background: transparent; }
+QTabWidget#catalogTabs QTabBar { background: transparent; border: 0; }
+QTabWidget#catalogTabs QTabBar::tab { background: #edf3f0; color: #58706d; border: 1px solid #d5e2dd; padding: 9px 20px; margin-right: 4px; border-top-left-radius: 7px; border-top-right-radius: 7px; font-weight: 600; }
+QTabWidget#catalogTabs QTabBar::tab:selected { background: #d3eee4; color: #12594f; border-color: #86b9aa; }
+QTabWidget#catalogTabs QTabBar::tab:hover:!selected { background: #dfece7; }
 QCheckBox { spacing: 9px; font-weight: 600; }
 QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #8da7a0; border-radius: 4px; background: white; }
 QCheckBox::indicator:checked { background: #176f63; border: 1px solid #176f63; image: none; }
@@ -79,6 +85,11 @@ QPushButton#primary:hover { background: #37a08c; }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QComboBox QAbstractItemView { background: #1c2b2f; color: #eef7f4; border: 1px solid #4d6561; selection-background-color: #376e62; }
 QTableWidget, QTextEdit { background: #1c2b2f; color: #eef7f4; border: 1px solid #405752; gridline-color: #354845; selection-background-color: #386e62; selection-color: white; }
 QHeaderView::section { background: #293d3d; color: #c1d9d2; }
+QTableWidget#catalogTable QHeaderView::section { border-right: 1px solid #6b8981; }
+QTabWidget#catalogTabs::pane { background: transparent; }
+QTabWidget#catalogTabs QTabBar::tab { background: #293d3d; color: #b6ccc6; border-color: #405752; }
+QTabWidget#catalogTabs QTabBar::tab:selected { background: #75c4ad; color: #102e27; border-color: #75c4ad; }
+QTabWidget#catalogTabs QTabBar::tab:hover:!selected { background: #38514e; }
 QCheckBox::indicator { background: #1c2b2f; border: 1px solid #83a29a; }
 QCheckBox::indicator:checked { background: #4ab39a; border: 1px solid #4ab39a; }
 QScrollArea { border: 0; }
@@ -119,6 +130,34 @@ def card():
     frame = QFrame(); frame.setObjectName('card')
     layout = QVBoxLayout(frame); layout.setContentsMargins(20, 18, 20, 18); layout.setSpacing(10)
     return frame, layout
+
+
+class CatalogTable(QTableWidget):
+    def __init__(self):
+        super().__init__(0, 3)
+        self.setObjectName('catalogTable')
+        self.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self._viewport_width = 0
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self.fit_columns)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self.fit_columns)
+
+    def fit_columns(self):
+        width = self.viewport().width()
+        if width <= 0 or width == self._viewport_width:
+            return
+        if not self._viewport_width:
+            self.setColumnWidth(0, int(width * 0.45))
+            self.setColumnWidth(1, int(width * 0.35))
+            self.setColumnWidth(2, width - self.columnWidth(0) - self.columnWidth(1))
+        else:
+            self.setColumnWidth(2, max(self.horizontalHeader().minimumSectionSize(), self.columnWidth(2) + width - self._viewport_width))
+        self._viewport_width = width
 
 
 class App(QMainWindow):
@@ -347,11 +386,12 @@ class App(QMainWindow):
         gpu_row=QHBoxLayout(); gpu_row.addWidget(label('NVIDIA GPU: install CUDA support once, then use Auto or CUDA in Settings.', 'muted', True),1)
         gpu_row.addWidget(button('Check GPU', self.check_pymss_gpu)); gpu_row.addWidget(button('Set up NVIDIA GPU', self.setup_pymss_gpu)); box.addLayout(gpu_row)
         self.search = QLineEdit(); self.search.setPlaceholderText('Search by name, instrument or architecture…'); self.search.textChanged.connect(self.filter_catalog); box.addWidget(self.search)
-        self.catalog_tabs=QTabWidget(); self.catalog_tables=[]
+        self.catalog_tabs=QTabWidget(); self.catalog_tabs.setObjectName('catalogTabs'); self.catalog_tabs.tabBar().setDrawBase(False); self.catalog_tables=[]
         for name in ('Downloaded', 'Available'):
-            table=QTableWidget(0,3); table.setHorizontalHeaderLabels(['Model','Available parts','Architecture'])
+            table=CatalogTable(); table.setHorizontalHeaderLabels(['Model','Available parts','Architecture'])
             table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows); table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); table.verticalHeader().hide(); table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers); table.verticalHeader().hide(); table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+            table.setShowGrid(False); table.verticalHeader().setDefaultSectionSize(38); table.setAlternatingRowColors(True)
             table.itemSelectionChanged.connect(self.select_catalog_model)
             self.catalog_tables.append(table); self.catalog_tabs.addTab(table,name)
         self.catalog_tabs.currentChanged.connect(self.select_catalog_model)
