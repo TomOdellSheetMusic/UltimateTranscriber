@@ -178,7 +178,7 @@ class App(QMainWindow):
         self.update_cancel = threading.Event(); self.update_running = False; self.update_path = ''; self.update_digest = ''
         self.busy = False; self.job = None; self.task_label = ''; self.started_at = 0; self.progress_label = ''; self.last_activity_progress = -1; self.catalog = []; self.catalog_root = ''; self.catalog_requested = False; self._updating_catalog = False; self.stem_checks = []; self.notes = []
         self.task_log = []; self.last_error = ''
-        self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}
+        self.audio_path = ''; self.output_path = str(backends.ROOT / 'outputs'); self.device = 'cpu'; self.theme = 'Light'; self.music_to_midi_cli = ''; self.locations = {}; self.model_stems = {}
         self.midi_path = ''; self.midi_loaded_path = ''; self.midi_tempos = [(0.0,500000)]; self.midi_meter = (4,4); self.alignment = None; self.alignment_dirty = False; self.pre_alignment_bpm = 120; self.preview_tempos = None; self.preview_meter = (4,4)
         self.midi_events=[]; self.vocal_tracks=set(); self.preview_events=[]; self.preview_channels=[]; self.midi_key=None; self.midi_instruments={}; self.preview_instruments={}; self.cleanup_dirty=False; self.hands_assigned=False
         self.settings_path = backends.ROOT / 'data' / 'settings.json'
@@ -192,6 +192,7 @@ class App(QMainWindow):
             self.theme = settings.get('theme', 'Light')
             self.music_to_midi_cli = settings.get('music_to_midi_cli', '')
             self.locations = settings.get('locations', {}) if isinstance(settings.get('locations', {}), dict) else {}
+            self.model_stems = {k: v for k, v in settings.get('model_stems', {}).items() if isinstance(k, str) and isinstance(v, list) and all(isinstance(s, str) for s in v)} if isinstance(settings.get('model_stems'), dict) else {}
         except (OSError, ValueError, TypeError):
             pass
         self.setStyleSheet(DARK_STYLE if self.theme == 'Dark' else STYLE)
@@ -694,7 +695,7 @@ class App(QMainWindow):
         default_output = str(backends.ROOT / 'outputs')
         data = {'output_path': self.output_path if self.output_path != default_output else '',
                 'device': self.device, 'theme': self.theme, 'locations': self.locations,
-                'music_to_midi_cli': self.music_to_midi_cli, 'audio_path': self.audio_path, 'midi_path': self.midi_path}
+                'music_to_midi_cli': self.music_to_midi_cli, 'audio_path': self.audio_path, 'midi_path': self.midi_path, 'model_stems': self.model_stems}
         self.settings_path.write_text(json.dumps(data, indent=2), encoding='utf-8')
 
     def remember_location(self, key, path):
@@ -993,9 +994,13 @@ class App(QMainWindow):
         entry=next((x for x in self.catalog if x.get('name')==name),{})
         for stem in (entry.get('target_stem') or '').split('/'):
             if stem.strip():
-                check=QCheckBox(stem.strip()); check.setChecked(True); self.stem_checks.append(check); self.stems_row.addWidget(check)
+                check=QCheckBox(stem.strip()); check.setChecked(name not in self.model_stems or stem.strip() in self.model_stems[name]); self.stem_checks.append(check); self.stems_row.addWidget(check)
+                check.toggled.connect(lambda _checked, model=name: self.remember_model_stems(model))
         if not self.stem_checks: self.stems_row.addWidget(label('Stem names are unavailable; all outputs will be saved.','muted'))
         self.stems_row.addStretch()
+    def remember_model_stems(self, name):
+        self.model_stems[name]=[check.text() for check in self.stem_checks if check.isChecked()]
+        self.save_preferences()
     def selected_model_name(self):
         table=self.catalog_tabs.currentWidget()
         if not table or not table.selectedItems(): return ''
