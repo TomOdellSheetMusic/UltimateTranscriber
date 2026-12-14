@@ -32,4 +32,17 @@ class TaskUiTests(unittest.TestCase):
         self.assertEqual(window.status.text(),'Finished: Next operation')
         window.close()
 
+    def test_progress_uses_detail_line_without_repeating_heading(self):
+        window=App(); window.busy=True; window.job=backends.Job(); window.started_at=time.monotonic()
+        for task, detail in [('Downloading model.ckpt', 'Downloading model.ckpt'), ('Processing audio', 'Separating vocals')]:
+            window.task_label=task
+            window.update_progress(25, 100, detail)
+            self.assertNotIn(detail, window.status.text())
+            self.assertEqual(window.activity_detail.text(), detail + ': 25%')
+            window.update_progress(30, 100, detail)
+            self.assertEqual(window.activity_detail.text(), detail + ': 30%')
+        window.task_done('Finished: Test operation')
+        self.assertEqual(window.activity_detail.text(), '')
+        window.close()
+
 if __name__ == '__main__': unittest.main()

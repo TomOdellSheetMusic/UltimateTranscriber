@@ -839,17 +839,12 @@ class App(QMainWindow):
     def update_progress(self, done, total, message):
         if not self.busy or not self.job or self.job.cancelled.is_set(): return
         self.progress_label = f'{message}: {min(100, max(0, done / total * 100)):.0f}%' if total > 0 else message
-        if total > 0:
-            milestone = int(min(100, max(0, done / total * 100)) // 20)
-            if milestone > self.last_activity_progress:
-                self.last_activity_progress = milestone; self.add_activity(self.progress_label)
-        elif self.progress_label: self.add_activity(self.progress_label)
+        self.add_activity(self.progress_label)
         self.update_elapsed()
     def update_elapsed(self):
         if self.busy:
             elapsed = int(time.monotonic() - self.started_at)
-            detail = self.progress_label or 'Preparing or processing; CPU models may take several minutes'
-            text = detail if self.progress_label and self.task_label.startswith('Downloading ') else f'{self.task_label} - {detail}'
+            text = 'Downloading model' if self.task_label.startswith('Downloading ') else self.task_label
             self.status.setText(f'{text} ({elapsed // 60}:{elapsed % 60:02})')
     def cancel_task(self):
         if self.job and self.busy and not self.job.cancelled.is_set():
@@ -859,7 +854,7 @@ class App(QMainWindow):
             self.update_elapsed()
             threading.Thread(target=self.job.cancel, daemon=True).start()
     def task_done(self, message):
-        self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.status.setText(message); self.add_activity(message); self.refresh_model_status()
+        self.busy=False; self.job=None; self.cancel_button.setEnabled(False); self.status.setText(message); self.add_activity(''); self.refresh_model_status()
         if message.startswith('Cancelled:') and not self.catalog: self.catalog_requested=False
         if message.startswith('Finished: Downloading '):
             name=message.removeprefix('Finished: Downloading '); self.filter_catalog(); self.select_downloaded_model(name)
@@ -875,7 +870,7 @@ class App(QMainWindow):
     def task(self, action, description):
         if self.busy: QMessageBox.information(self,'Working','Cancel the current task or wait for it to finish.'); return
         self.busy=True; self.job=backends.Job(); self.started_at=time.monotonic(); self.task_label=description; self.progress_label=''; self.last_activity_progress=-1; self.task_log=[]
-        self.add_activity(description+'...')
+        self.add_activity('Preparing...')
         self.cancel_button.setEnabled(True); self.update_elapsed()
         def work():
             try:
